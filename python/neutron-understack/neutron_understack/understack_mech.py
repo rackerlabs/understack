@@ -402,7 +402,9 @@ class UnderstackDriver(MechanismDriver):
             physnet,
         )
 
+        freshly_allocated_segment = None
         current_vlan_segment = utils.vlan_segment_for_physnet(context, physnet)
+
         if current_vlan_segment:
             LOG.info(
                 "vlan segment: %(segment)s already preset for physnet: %(physnet)s",
@@ -421,19 +423,30 @@ class UnderstackDriver(MechanismDriver):
             )
             if fabric_vlan is not None:
                 segment_spec["segmentation_id"] = fabric_vlan
-            dynamic_segment = context.allocate_dynamic_segment(segment=segment_spec)
+            freshly_allocated_segment = context.allocate_dynamic_segment(
+                segment=segment_spec
+            )
+            dynamic_segment = freshly_allocated_segment
 
         LOG.debug("bind_port_segment: Native VLAN segment %s", dynamic_segment)
 
         trunk_details = context.current.get("trunk_details") or {}
         port_id = context.current["id"]
-        if trunk_details:
-            self.trunk_driver.configure_trunk(
-                trunk_details=trunk_details,
-                port_id=port_id,
-                physical_network=physnet,
-                native_vlan_id=dynamic_segment[api.SEGMENTATION_ID],
-            )
+        try:
+            if trunk_details:
+                self.trunk_driver.configure_trunk(
+                    trunk_details=trunk_details,
+                    port_id=port_id,
+                    physical_network=physnet,
+                    native_vlan_id=dynamic_segment[api.SEGMENTATION_ID],
+                )
+        except Exception:
+            # Don't leak the dynamic segment we just allocated
+            if freshly_allocated_segment and not utils.ports_bound_to_segment(
+                freshly_allocated_segment[api.ID]
+            ):
+                utils.release_dynamic_segment(freshly_allocated_segment[api.ID])
+            raise
 
         LOG.debug("continue_binding for segment: %s", segment)
         context.continue_binding(
