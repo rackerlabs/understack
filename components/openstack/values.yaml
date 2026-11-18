@@ -162,6 +162,11 @@ keystoneServiceUsers:
       - usage: service
         remoteRef: "octavia-keystone-password"
         section: service_auth
+    blazar:
+      - usage: admin
+        remoteRef: *keystone_admin
+      - usage: user
+        remoteRef: "blazar-keystone-password"
     placement:
       - usage: admin
         remoteRef: *keystone_admin

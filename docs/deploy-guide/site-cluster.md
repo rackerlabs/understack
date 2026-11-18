@@ -323,6 +323,15 @@ site:
     enabled: true
 ```
 
+#### Blazar (Reservation)
+
+```yaml title="my-site/deploy.yaml (update)"
+site:
+  # ...
+  blazar:
+    enabled: true
+```
+
 ### OpenStack Services - Wave 4 (Dashboards)
 
 #### Horizon

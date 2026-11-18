@@ -7,6 +7,7 @@ on:
     branches:
       - main
     paths: &triggerpaths
+      - "containers/blazar/**"
       - "containers/cinder/**"
       - "containers/glance/**"
       - "containers/horizon/**"
@@ -52,6 +53,7 @@ jobs:
     strategy:
       matrix:
         project:
+          - blazar
           - horizon
           - ironic
           - openstack-client

@@ -1,0 +1,227 @@
+---
+release_group: null
+# typically overridden by environmental
+# values, but should include all endpoints
+# required by this chart
+endpoints:
+  oslo_db:
+    hosts:
+      default: mariadb-primary
+  oslo_messaging:
+    statefulset:
+      replicas: 3
+      name: rabbitmq-server
+    hosts:
+      default: rabbitmq-nodes
+  reservation:
+    scheme:
+      public: https
+    port:
+      api:
+        public: 443
+    host_fqdn_override:
+      public:
+        tls:
+          secretName: blazar-tls-public
+          issuerRef:
+            name: understack-cluster-issuer
+            kind: ClusterIssuer
+network:
+  # configure OpenStack Helm to use Undercloud's ingress
+  # instead of expecting the ingress controller provided
+  # by OpenStack Helm
+  use_external_ingress_controller: true
+  api:
+    external_policy_local: false
+    node_port:
+      enabled: false
+conf:
+  blazar:
+    DEFAULT:
+      # Blazar's own Keystone and Nova clients ignore [keystone_authtoken] and
+      # read these options. The username and password come from the
+      # blazar-keystone-conf secret below, these are the non-secret parts.
+      os_admin_project_name: service
+      os_admin_user_domain_name: service
+      os_admin_project_domain_name: service
+      # Same for the username and password: they come from the
+      # blazar-keystone-conf secret, so keep the chart's admin/password
+      # placeholders out of blazar.conf.
+      os_admin_username:
+        type: multistring
+        values: []
+      os_admin_password:
+        type: multistring
+        values: []
+      # The real transport_url comes from the blazar-rabbitmq-conf secret in
+      # blazar.conf.d. The chart fills in transport_url from
+      # endpoints.oslo_messaging whenever it is empty, which puts a second
+      # transport_url with the default password into blazar.conf. A
+      # multistring with no values is not empty, so the chart leaves it alone,
+      # and it renders no line at all.
+      transport_url:
+        type: multistring
+        values: []
+    physical_host_plugin:
+      blazar_project_name: service
+      blazar_user_domain_name: service
+      blazar_project_domain_name: service
+      # chart defaults are plain values, so null removes them
+      blazar_username: null
+      blazar_password: null
+    oslo_messaging_notifications:
+      driver: messagingv2
+      # see the transport_url comment in DEFAULT above
+      transport_url:
+        type: multistring
+        values: []
+    oslo_messaging_rabbit:
+      amqp_durable_queues: true
+      rabbit_quorum_queue: true
+      rabbit_transient_quorum_queue: true
+      use_queue_manager: true
+# (doug.goldstein) removed the 'identity' service dependency from all components,
+#   it is unused (the service) and other jobs wait on keystone working anyway.
+# The rabbit-init job is replaced by components/blazar/blazar-rabbitmq-queue.yaml
+# so nothing waits for it.
+dependencies:
+  dynamic:
+    common:
+      local_image_registry:
+        jobs: null
+  static:
+    api:
+      jobs:
+        - blazar-db-sync
+        - blazar-ks-user
+        - blazar-ks-endpoints
+      services:
+        - endpoint: internal
+          service: oslo_db
+        - endpoint: internal
+          service: oslo_messaging
+    manager:
+      jobs:
+        - blazar-db-sync
+        - blazar-ks-user
+        - blazar-ks-endpoints
+      services:
+        - endpoint: internal
+          service: oslo_db
+        - endpoint: internal
+          service: oslo_messaging
+    bootstrap:
+      services:
+        - endpoint: internal
+          service: reservation
+    db_sync:
+      jobs:
+    ks_endpoints:
+      services: []
+    ks_service:
+      services: []
+    ks_user:
+      services: []
+pod:
+  # Snippets projected at /etc/blazar/blazar.conf.d. The deploy repo must
+  # provide the blazar-keystone-conf secret (see docs/deploy-guide/components/blazar.md)
+  # with the [DEFAULT] os_admin_username and os_admin_password and the
+  # [physical_host_plugin] blazar_username and blazar_password options, and the
+  # blazar-rabbitmq-conf secret with the transport_url of [DEFAULT] and
+  # [oslo_messaging_notifications].
+  etcSources:
+    blazar_api:
+      - secret:
+          name: blazar-keystone-conf
+      - secret:
+          name: blazar-rabbitmq-conf
+    blazar_manager:
+      - secret:
+          name: blazar-keystone-conf
+      - secret:
+          name: blazar-rabbitmq-conf
+  lifecycle:
+    disruption_budget:
+      api:
+        # this should be set to no more than (pod.replicas.api - 1)
+        # usually set on per-deployment basis.
+        min_available: 0
+      manager:
+        min_available: 0
+  resources:
+    enabled: true
+# The chart declares the Database, User, Grant and Connection resources instead
+# of the db-init job. The password is read from the blazar-db-password secret
+# in the deploy repo.
+# The operator-rendered blazar-db-conn secret is projected into the workloads
+# by the chart, so no database password is needed in the Helm values.
+mariadb_db:
+  api_group: k8s.mariadb.com
+  # the MariaDB resource is named mariadb, while clients connect through the
+  # mariadb-primary service set in endpoints.oslo_db.hosts
+  mariadb_ref: mariadb
+  password_secret:
+    create: false
+manifests:
+  job_db_init: false
+  mariadb_db: true
+  job_rabbit_init: false
+  rabbitmq_topology: false
+  pod_rally_test: false
+  secret_db: false
+  secret_rabbitmq: false
+  # We set the `secret_keystone` and `secret_ks_etc` to false in order to disable
+  # Kubernetes section generation in OpenStack Helm, because we want those
+  # to be generated indirectly via ESO as configured in keystoneServiceUsers.enabled
+  # that is later consumed via components/openstack helm chart
+  secret_keystone: false
+  secret_ks_etc: false
+annotations:
+  # we need to modify the annotations on OpenStack Helm
+  # jobs because they use helm.sh/hooks: post-install,post-upgrade
+  # which means they will get applied in the post phase which
+  # is after the API deployment. With standard helm this works
+  # out because it just orders how things are applied but with
+  # ArgoCD it will wait until the sync phase is successful.
+  # Unfortunately the API deployments need several jobs to occur
+  # before it will go successful like creating the keystone user,
+  # service, endpoints and syncing the DB. These jobs also have
+  # a helm.sh/hook-weight to order them which is good but by moving
+  # them to the sync phase the weight is now wrong with resources
+  # they depend on like secrets and configmaps so we need to
+  # override them to 0 because there is no way in OpenStack Helm
+  # to set annotations on deployments and daemonssets nicely.
+  # Other jobs might need to be moved as well. We do this by
+  # moving them to the sync phase. Additionally since the jobs
+  # are using fixed names and not generated names for each run
+  # ArgoCD attempts to edit them but they have immutable fields
+  # so we must force the replacement instead of attempting to diff them.
+  # Lastly the hook-delete-policy controls the finalizer which
+  # prevents the deletion of the job. In this case we're saying
+  # the old job needs to be removed before applying the new one
+  # which gets around the immutable case above.
+  job:
+    blazar_db_sync:
+      argocd.argoproj.io/hook: Sync
+      argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      argocd.argoproj.io/sync-options: Force=true
+      argocd.argoproj.io/sync-wave: "0"
+    blazar_ks_service:
+      argocd.argoproj.io/hook: Sync
+      argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      argocd.argoproj.io/sync-options: Force=true
+      argocd.argoproj.io/sync-wave: "0"
+    blazar_ks_user:
+      argocd.argoproj.io/hook: Sync
+      argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      argocd.argoproj.io/sync-options: Force=true
+      argocd.argoproj.io/sync-wave: "0"
+    blazar_ks_endpoints:
+      argocd.argoproj.io/hook: Sync
+      argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      argocd.argoproj.io/sync-options: Force=true
+      argocd.argoproj.io/sync-wave: "0"
+    blazar_bootstrap:
+      # relies on the service to be up so can remain post
+      argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+      argocd.argoproj.io/sync-options: Force=true
