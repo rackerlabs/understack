@@ -198,6 +198,7 @@ OpenStack services with configurable chart versions:
 | placement | `site.placement` |
 | nova | `site.nova` |
 | octavia | `site.octavia` |
+| blazar | `site.blazar` |
 | horizon | `site.horizon` |
 | skyline | `site.skyline` |
 | openvswitch | `site.openvswitch` |

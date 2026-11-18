@@ -29,6 +29,7 @@ rules:
   - svc-acct-netapp
   - cinder-netapp-config
   - admin-keystone-password
+  - blazar-keystone-password
   - cinder-keystone-password
   - glance-keystone-password
   - ironic-keystone-password

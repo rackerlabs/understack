@@ -260,6 +260,7 @@ nav:
       - deploy-guide/components/argo-events-workflows.md
       - deploy-guide/components/argo-events.md
       - deploy-guide/components/argo-workflows.md
+      - deploy-guide/components/blazar.md
       - deploy-guide/components/cdn.md
       - deploy-guide/components/diagnostics.md
       - deploy-guide/components/cert-manager.md
