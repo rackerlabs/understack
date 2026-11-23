@@ -1,0 +1,53 @@
+{{- /*
+Generic applications defined entirely by the deploy repository, for software
+that is not part of UnderStack (for example private, internal-only apps). Each
+entry of site.deploy_apps renders one Application with two sources:
+  1. a Helm chart from a git repository (source.*), and
+  2. the Kustomize directory <deploy_path>/<name>/ from the deploy repository
+     (ExternalSecrets and similar), which also supplies the Helm values file
+     <deploy_path>/<name>/values.yaml.
+*/ -}}
+{{- if $.Values.site.enabled }}
+{{- range $app := $.Values.site.deploy_apps }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name (required "deploy_apps[].name is required" $app.name) }}
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+  annotations:
+    argocd.argoproj.io/compare-options: ServerSideDiff=true,IncludeMutationWebhook=true
+{{- include "understack.appLabelsBlock" $ | nindent 2 }}
+spec:
+  destination:
+    namespace: {{ $app.namespace | default $app.name }}
+    server: {{ $.Values.cluster_server }}
+  project: understack-deploy-apps
+  sources:
+  - repoURL: {{ required "deploy_apps[].source.repoURL is required" $app.source.repoURL }}
+    path: {{ required "deploy_apps[].source.path is required" $app.source.path }}
+    targetRevision: {{ $app.source.targetRevision | default "HEAD" }}
+    helm:
+      ignoreMissingValueFiles: true
+      releaseName: {{ $app.releaseName | default $app.name }}
+      valueFiles:
+      - $deploy/{{ include "understack.deploy_path" $ }}/{{ $app.name }}/values.yaml
+  - path: {{ include "understack.deploy_path" $ }}/{{ $app.name }}
+    ref: deploy
+    repoURL: {{ include "understack.deploy_url" $ }}
+    targetRevision: {{ include "understack.deploy_ref" $ }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    managedNamespaceMetadata:
+      annotations:
+        argocd.argoproj.io/sync-options: Delete=false
+    syncOptions:
+    - CreateNamespace=true
+    - ServerSideApply=true
+    - RespectIgnoreDifferences=true
+    - ApplyOutOfSyncOnly=true
+{{- end }}
+{{- end }}

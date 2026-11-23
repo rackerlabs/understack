@@ -233,6 +233,20 @@ site:
   # @default -- false
   enabled: false
 
+  # -- Applications defined by the deploy repository rather than UnderStack,
+  #    for example private apps. Each entry renders one ArgoCD Application that
+  #    installs a Helm chart from a git repository, using the values file and
+  #    Kustomize resources in "<deploy path>/<name>/" of the deploy repository.
+  #    Example:
+  #      - name: myapp
+  #        namespace: myapp            # default: name
+  #        source:
+  #          repoURL: git@github.com:example/myapp.git
+  #          path: charts/myapp
+  #          targetRevision: main      # default: HEAD
+  # @default -- []
+  deploy_apps: []
+
   # -- Argo Events operator
   argo_events:
     # -- Enable/disable deploying Argo Events

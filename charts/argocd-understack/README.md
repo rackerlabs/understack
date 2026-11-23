@@ -111,6 +111,7 @@ helm install argocd-understack oci://ghcr.io/rackerlabs/understack/argocd-unders
 | `deploy_ref` | Deployment repo git reference | `HEAD` |
 | `global.enabled` | Enable global cluster components | `false` |
 | `site.enabled` | Enable site cluster components | `false` |
+| `site.deploy_apps` | Apps defined by the deploy repo: Helm chart from a git repo plus values and resources from `<deploy path>/<name>/` | `[]` |
 
 ### Example Values Files
 

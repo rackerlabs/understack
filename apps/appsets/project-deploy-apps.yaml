@@ -1,0 +1,18 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: understack-deploy-apps
+  # we do not want the finalizer here as it deletes all resources as
+  # they move between AppProject's
+spec:
+  description: Applications defined by the deploy repository (site.deploy_apps)
+  sourceRepos:
+  - '*'
+  destinations:
+  # The deploy repository decides which namespaces these apps use.
+  - namespace: '*'
+    server: '*'
+  clusterResourceWhitelist:
+  - group: '*'
+    kind: '*'
