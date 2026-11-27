@@ -33,8 +33,6 @@ class NodeInterface:
     speed_mbps: int
 
 
-ENROLLABLE_STATES = {"clean failed", "inspect failed", "enroll", "manageable"}
-
 logger = logging.getLogger(__name__)
 
 # Substrings of patch/update paths whose values must never be logged.
@@ -70,128 +68,85 @@ def _redact_updates(updates: Sequence[str]) -> list[str]:
     return redacted
 
 
-def create_or_update(
-    bmc: Bmc,
-    name: str,
-    manufacturer: str,
-    external_cmdb_id: int | str | None = None,
-) -> Node:
-    """Find-or-create Node by name, update attributes, set state to Manageable.
+@dataclass
+class NodeAttributes:
+    bmc: Bmc
+    name: str
+    manufacturer: str
+    external_cmdb_id: int | str | None
 
-    If the node exists in a quiescent state like "clean failed" then we will set
-    it to "manageable" state before proceeding to update the node attributes.
 
-    If the node exists in a "busy" state then we raise an exception.
-
-    If the node does not already exist it is created and then transitioned from
-    enroll->manageable state.
-
-    Note interfaces/ports are not synced here, that happens elsewhere.
-    """
+def find_or_create(attrs: NodeAttributes) -> Node:
+    """Find or create ironic baremetal node by name."""
     client = IronicClient()
-    driver, inspect_interface = _driver_for(manufacturer)
 
     try:
-        node = client.get_node(name)
+        node = client.get_node(attrs.name)
         logger.debug(
             "Baremetal node %s already exists with name %s in provision_state %s",
             node.uuid,
-            name,
+            attrs.name,
             node.provision_state,
         )
-
-        if node.provision_state not in ENROLLABLE_STATES:
-            raise Exception(
-                f"Re-enroll cannot proceed unless node is in one of the states "
-                f"{sorted(ENROLLABLE_STATES)} but node {node.uuid} "
-                f"is in '{node.provision_state}'."
-            )
-
-        if node.provision_state != "manageable":
-            transition(node, target_state="manage", expected_state="manageable")
-
-        update_ironic_node(
-            client,
-            bmc,
-            node,
-            name,
-            driver,
-            inspect_interface,
-            external_cmdb_id,
-        )
     except ironicclient.common.apiclient.exceptions.NotFound:
-        logger.debug("Baremetal Node with name %s not found in Ironic, creating.", name)
-        node = create_ironic_node(
-            client,
-            bmc,
-            name,
-            driver,
-            inspect_interface,
-            external_cmdb_id,
+        logger.debug(
+            "Baremetal Node with name %s not found in Ironic, creating.", attrs.name
         )
-        # All newly-created nodes start out with "enroll" state:
-        transition(node, target_state="manage", expected_state="manageable")
+        node = _create_ironic_node(client, attrs)
 
     return node
 
 
-def update_ironic_node(
-    client,
-    bmc,
-    ironic_node,
-    name,
-    driver,
-    inspect_interface,
-    external_cmdb_id: int | str | None = None,
-):
+def make_manageable(node: Node) -> None:
+    """Transition an enrolled or failed node to manageable if needed."""
+    if node.provision_state != "manageable":
+        transition(node, target_state="manage", expected_state="manageable")
+
+
+def update_ironic_node(node: Node, attrs: NodeAttributes):
+    driver, inspect_interface = _driver_for(attrs.manufacturer)
     updates = [
-        f"name={name}",
+        f"name={attrs.name}",
         f"driver={driver}",
-        f"driver_info/redfish_address={bmc.url()}",
+        f"driver_info/redfish_address={attrs.bmc.url()}",
         "driver_info/redfish_verify_ca=false",
-        f"driver_info/redfish_username={bmc.username}",
-        f"driver_info/redfish_password={bmc.password}",
+        f"driver_info/redfish_username={attrs.bmc.username}",
+        f"driver_info/redfish_password={attrs.bmc.password}",
         f"boot_interface={STEADY_STATE_BOOT_INTERFACE}",
         f"inspect_interface={inspect_interface}",
     ]
 
-    if external_cmdb_id:
-        updates.append(f"extra/external_cmdb_id={external_cmdb_id}")
+    if attrs.external_cmdb_id:
+        updates.append(f"extra/external_cmdb_id={attrs.external_cmdb_id}")
 
     patches = args_array_to_patch("add", updates)
     logger.info(
         "Updating Ironic node %s patches=%s",
-        ironic_node.uuid,
+        node.uuid,
         _redact_patches(patches),
     )
 
-    client.update_node(ironic_node.uuid, patches)
-    logger.debug("Ironic node %s Updated.", ironic_node.uuid)
+    IronicClient().update_node(node.uuid, patches)
+    logger.debug("Ironic node %s Updated.", node.uuid)
 
 
-def create_ironic_node(
-    client: IronicClient,
-    bmc: Bmc,
-    name: str,
-    driver: str,
-    inspect_interface: str,
-    external_cmdb_id: int | str | None = None,
-) -> Node:
+def _create_ironic_node(client: IronicClient, attrs: NodeAttributes) -> Node:
+    driver, inspect_interface = _driver_for(attrs.manufacturer)
     node_data = {
-        "name": name,
+        "name": attrs.name,
         "driver": driver,
         "driver_info": {
-            "redfish_address": bmc.url(),
+            "redfish_address": attrs.bmc.url(),
             "redfish_verify_ca": False,
-            "redfish_username": bmc.username,
-            "redfish_password": bmc.password,
+            "redfish_username": attrs.bmc.username,
+            "redfish_password": attrs.bmc.password,
         },
         "boot_interface": STEADY_STATE_BOOT_INTERFACE,
         "deploy_interface": "direct",
         "inspect_interface": inspect_interface,
     }
-    if external_cmdb_id:
-        node_data["extra"] = {"external_cmdb_id": external_cmdb_id}
+    if attrs.external_cmdb_id:
+        node_data["extra"] = {"external_cmdb_id": attrs.external_cmdb_id}
 
     if driver == "fake-hardware":
         node_data["resource_class"] = "fakehw"
@@ -251,6 +206,14 @@ def patch(node: Node, updates: Sequence[str]) -> None:
         return
     logger.info("%s updating node %s", node.uuid, _redact_updates(updates))
     IronicClient().update_node(node.uuid, args_array_to_patch("add", list(updates)))
+
+
+def set_maintenance(node: Node, reason: str) -> None:
+    IronicClient().client.node.set_maintenance(node.uuid, True, maint_reason=reason)
+
+
+def clear_maintenance(node: Node) -> None:
+    IronicClient().client.node.set_maintenance(node.uuid, False)
 
 
 def set_target_raid_config(node: Node, raid_config: dict) -> None:

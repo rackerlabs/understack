@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 MAX_PXE_INTERFACES = 8
 
+ENROLLABLE_STATES = {"clean failed", "inspect failed", "enroll", "manageable"}
+
+MAINTENANCE_REASON_PREFIX = "enroll: "
+MAINTENANCE_REASON_MAX_LENGTH = 200
+
 
 def main() -> None:
     """On-board a new baremetal node, or refresh an existing one.
@@ -60,6 +65,9 @@ def main() -> None:
     - Optionally apply firmware updates.
 
     - Transition the node to the 'available' state (implies cleaning).
+
+    - If any step after the node is found or created fails, put the node into
+      maintenance mode with the failure as the reason.
     """
     helpers.setup_logger()
     args = argument_parser().parse_args()
@@ -82,8 +90,8 @@ def enroll(
     firmware_update: bool,
     raid_configure: bool,
     old_password: str | None,
-    external_cmdb_id: int | str | None = None,
-    post_inspection_runbooks: list[str] | None = None,
+    external_cmdb_id: int | str | None,
+    post_inspection_runbooks: list[str],
 ) -> str:
     logger.info("Starting enroll workflow for bmc_ip_address=%s", ip_address)
 
@@ -92,14 +100,74 @@ def enroll(
 
     bmc = bmc_for_ip_address(ip_address)
     device_info = initialize_bmc(bmc, old_password)
-
-    node = ironic_node.create_or_update(
+    node_attributes = ironic_node.NodeAttributes(
         bmc=bmc,
         name=device_name(device_info),
         manufacturer=device_info.manufacturer,
         external_cmdb_id=external_cmdb_id,
     )
 
+    node = ironic_node.find_or_create(node_attributes)
+
+    if node.provision_state not in ENROLLABLE_STATES:
+        raise Exception(
+            f"Re-enroll cannot proceed unless node is in one of the states "
+            f"{sorted(ENROLLABLE_STATES)} but node {node.uuid} "
+            f"is in '{node.provision_state}'."
+        )
+
+    try:
+        # Enrollment is a deliberate operator action, so clear maintenance
+        # before touching the node. Ironic refuses manual cleaning (runbooks)
+        # in maintenance and pauses automated cleaning until it is cleared.
+        if node.maintenance:
+            logger.info(
+                "[node:%s] Clearing maintenance mode, previous reason: %s",
+                node.uuid,
+                node.maintenance_reason,
+            )
+            ironic_node.clear_maintenance(node)
+
+        if node.provision_state == "enroll":
+            # From "enroll", "manage" validates the BMC credentials, so update
+            # first in case Ironic holds a stale BMC address or password.
+            ironic_node.update_ironic_node(node, node_attributes)
+            ironic_node.make_manageable(node)
+        else:
+            # Ironic refuses driver/interface changes in failed states such as
+            # "inspect failed", so make those nodes manageable before updating.
+            ironic_node.make_manageable(node)
+            ironic_node.update_ironic_node(node, node_attributes)
+
+        do_destructive_enroll(
+            bmc, node, firmware_update, raid_configure, post_inspection_runbooks
+        )
+        logger.info(
+            "Enroll successful for node %s %s %s", node.uuid, node.name, ip_address
+        )
+        return str(node.uuid)
+    except Exception as exc:
+        try:
+            ironic_node.set_maintenance(node, maintenance_reason(exc))
+        except Exception:
+            logger.exception("[node:%s] Failed to set maintenance reason", node.uuid)
+        raise
+
+
+def maintenance_reason(exc: Exception) -> str:
+    """Format an enrollment failure as an Ironic maintenance reason."""
+    message = str(exc) or f"failed with {type(exc).__name__}"
+    return f"{MAINTENANCE_REASON_PREFIX}{message}"[:MAINTENANCE_REASON_MAX_LENGTH]
+
+
+def do_destructive_enroll(
+    bmc: Bmc,
+    node: Node,
+    firmware_update: bool,
+    raid_configure: bool,
+    post_inspection_runbooks: list[str],
+):
+    """Inspect, configure and clean the node, leaving it available."""
     # Out-of-band redfish inspection populates data including baremetal ports.
     #
     # Our hooks augment the ironic baremetal port with the BMC-reported
@@ -135,7 +203,7 @@ def enroll(
 
     update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
 
-    for runbook in post_inspection_runbooks or []:
+    for runbook in post_inspection_runbooks:
         ironic_node.run_post_inspection_runbook(node, runbook)
 
     if raid_configure:
@@ -149,8 +217,6 @@ def enroll(
         ironic_node.apply_firmware_updates(node)
 
     ironic_node.transition(node, target_state="provide", expected_state="available")
-    logger.info("Completed enroll workflow for bmc_ip_address=%s", ip_address)
-    return str(node.uuid)
 
 
 def agent_inspection(node: Node, virtual_media=False) -> None:
@@ -266,8 +332,8 @@ def argument_parser():
         "--external-cmdb-id",
         type=helpers.int_or_str,
         required=False,
-        default="",
-        help="External CMDB ID for RXDB integration",
+        default=None,
+        help="External CMDB ID",
     )
     return parser
 
