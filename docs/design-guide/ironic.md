@@ -65,34 +65,43 @@ unless one is given. The switch needs `feature nxapi`. Both
 interfaces only run `show` commands and never change the switch
 configuration. The no-op interfaces remain available as fallbacks.
 
-- **inspect** records the NX-OS and BIOS versions as firmware components and
-  creates a baremetal port named `<node>:<interface>` (e.g.
-  `f20-3-1:Ethernet1/5`) for each physical Ethernet interface, with the
-  interface's burned-in MAC as its address and PXE disabled. It also records
-  the switch MAC from `show vdc detail` as `properties['chassis_mac']`, so a
-  server's LLDP data from its BMC can be matched whichever chassis ID the
-  switch sends: by default NX-OS sends each interface's own MAC (matching a
-  port's address), and with `lldp chassis-id switch` it sends the switch MAC
-  (matching `chassis_mac`). The LLDP port ID matches the interface in the port
-  name either way. A switch that can't report its MAC or LLDP setting is
-  logged, not failed.
+- **inspect** records the NX-OS and BIOS versions as firmware components, stores
+  the inspection data below, and applies inspection rules to it, as redfish
+  inspection does, so rules can copy details onto the node (for example the
+  serial to `extra.serial`). It doesn't write anything to the node itself and
+  doesn't create baremetal ports; that is left to an inspection hook working
+  from the inventory's interfaces. Everything is read in one NX-API request.
+  Only `show version` and `show interface` are required; a switch that can't
+  report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so
-  `openstack baremetal node inventory save` returns it. The inventory has
-  the standard `interfaces` (name and MAC) and `system_vendor`, shaped like
-  redfish inspection's: `manufacturer`, `product_name` (the chassis model) and
-  `serial_number` from `show version`, each left out if not reported. Inspect
-  doesn't write the model or serial to the node itself; inspection rules can
-  copy them from here (for example to `extra.serial`). The plugin data has `nxos_version`, `chassis_mac` and
-  `lldp_chassis_id`, read from `show running-config lldp`: `switch` when
-  `lldp chassis-id switch` is configured, `interface` otherwise, or null if it
-  couldn't be read.
-- **ports:** on re-inspection an existing port with that name has its MAC
-  corrected. A port that already has the MAC under another name is left
-  alone. A port that can't be created or corrected because its MAC or name is
-  already used by another port (for example two interfaces whose MACs
-  swapped) is logged and skipped for an operator to sort out. Ports for
-  interfaces the switch no longer reports are logged but never deleted.
-  The structured commands go to the switch in one NX-API request.
+  `openstack baremetal node inventory save` returns it. There is no plugin
+  data. The inventory uses the standard keys where they fit. `interfaces` is
+  always present, even if empty; the others are each left out if not
+  reported:
+    - `interfaces`: each physical Ethernet interface's name and burned-in
+      MAC, with the module in it, if any, under `transceiver` (`type`,
+      `vendor`, `part_number`, `revision`, `serial_number`, and
+      `cisco_product_id` for Cisco-coded optics) from
+      `show interface transceiver`.
+    - `chassis_mac`: the switch MAC from `show vdc detail`. It is its own key,
+      as agent inspection keeps `bmc_mac`, because it is not a port and
+      should get no baremetal port. A server's LLDP data from its BMC can be
+      matched whichever chassis ID the switch sends: by default NX-OS sends
+      each interface's own MAC, and with `lldp chassis-id switch` it sends
+      `chassis_mac`. The LLDP port ID is the interface name either way.
+    - `system_vendor`: `manufacturer`, `product_name` and `serial_number`
+      from `show version`, shaped like redfish inspection's. The model drops
+      the leading `cisco`, `Chassis` and anything after it, and the family
+      (`Nexus9000`) when a model follows it: `cisco Nexus9000 C93180YC-FX3
+      Chassis` is `C93180YC-FX3`. A platform with no separate model keeps the
+      family name: `Nexus 5548 Chassis` is `Nexus 5548`.
+    - `cpu`: `model_name` from `show version` and `count`, the logical CPUs
+      in `show system resources`.
+    - `memory`: `total` (bytes) and `physical_mb` from `show version`. This
+      is the memory NX-OS sees, a little under what is installed.
+    - `components`: the chassis, slots, power supplies and fans from
+      `show inventory`, each with `name`, `description`, `product_id`,
+      `version_id` and `serial_number`.
 - **firmware** does not flash anything. Its `cache_firmware_components` step
   (a verify, manual clean, and service step) records the running NX-OS release
   and BIOS version from `show version` as the `nxos` and `bios` firmware
