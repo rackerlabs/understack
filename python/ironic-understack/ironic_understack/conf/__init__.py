@@ -111,6 +111,14 @@ def setup_conf():
             "Off by default because switches ship with self-signed "
             "certificates.",
         ),
+        cfg.StrOpt(
+            "inspection_hooks",
+            default="",
+            help="Comma-separated list of inspection hooks run on the data "
+            "the cisco_nxos inspect interface collects, as [redfish] "
+            "inspection_hooks does for redfish. Empty by default: the "
+            "standard hooks (such as ports) expect a server's inventory.",
+        ),
     ]
     cisco_nxos_grp = cfg.OptGroup("cisco_nxos", title="Cisco NX-OS Defaults")
     cfg.CONF.register_group(cisco_nxos_grp)

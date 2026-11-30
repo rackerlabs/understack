@@ -65,12 +65,15 @@ unless one is given. The switch needs `feature nxapi`. Both
 interfaces only run `show` commands and never change the switch
 configuration. The no-op interfaces remain available as fallbacks.
 
-- **inspect** records the NX-OS and BIOS versions as firmware components, stores
-  the inspection data below, and applies inspection rules to it, as redfish
-  inspection does, so rules can copy details onto the node (for example the
-  serial to `extra.serial`). It doesn't write anything to the node itself and
-  doesn't create baremetal ports; that is left to an inspection hook working
-  from the inventory's interfaces. Everything is read in one NX-API request.
+- **inspect** records the NX-OS and BIOS versions as firmware components, runs
+  the `[cisco_nxos] inspection_hooks` on the inspection data below, stores
+  it, and applies inspection rules to it, as redfish inspection does, so
+  rules can copy details onto the node (for example the serial to
+  `extra.serial`). It doesn't write anything to the node itself and doesn't
+  create baremetal ports; that is left to an inspection hook working from the
+  inventory's interfaces. `inspection_hooks` is a comma-separated list like
+  `[redfish] inspection_hooks`, but empty by default, since the standard
+  hooks expect a server's inventory. Everything is read in one NX-API request.
   Only `show version` and `show interface` are required; a switch that can't
   report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so

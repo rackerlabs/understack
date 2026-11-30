@@ -11,6 +11,7 @@ from ironic.drivers import base
 from ironic.drivers.modules import inspect_utils
 from oslo_log import log
 
+from ironic_understack.conf import CONF
 from ironic_understack.drivers import cisco_nxos_base
 from ironic_understack.drivers import cisco_nxos_firmware
 from ironic_understack.drivers.cisco_nxos_base import CiscoNxosInterface
@@ -44,10 +45,11 @@ COMMANDS = [
 class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
     """Inspect an NX-OS switch over NX-API using only ``show`` commands.
 
-    Records the NX-OS version, stores inspection data (see
-    :func:`_inspection_data`) and applies inspection rules to it, as redfish
-    inspection does. Baremetal ports are not created here; that is left to
-    an inspection hook working from the inventory's interfaces.
+    Records the NX-OS version, runs the ``[cisco_nxos] inspection_hooks``
+    on the inspection data (see :func:`_inspection_data`), stores it and
+    applies inspection rules to it, as redfish inspection does. Baremetal
+    ports are not created here; that is left to an inspection hook working
+    from the inventory's interfaces.
 
     A server's LLDP chassis ID matches an interface's MAC when the switch
     sends per-interface chassis IDs (the NX-OS default), or the inventory's
@@ -59,6 +61,15 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
 
     # A switch has no memory_mb/local_gb/cpu_arch to report.
     ESSENTIAL_PROPERTIES: ClassVar[set] = set()
+
+    def __init__(self):
+        super().__init__()
+        enabled = [
+            name.strip()
+            for name in CONF.cisco_nxos.inspection_hooks.split(",")
+            if name.strip()
+        ]
+        self.hooks = inspect_utils.validate_inspection_hooks("cisco_nxos", enabled)
 
     def inspect_hardware(self, task):
         node = task.node
@@ -96,6 +107,9 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
 
         _record_firmware(task, version)
         inventory, plugin_data = _inspection_data(version, interfaces, **details)
+        inspect_utils.run_inspection_hooks(
+            task, inventory, plugin_data, self.hooks, None
+        )
         inspect_utils.store_inspection_data(node, inventory, plugin_data, task.context)
         engine.apply_rules(task, inventory, plugin_data, "main")
         node.save()

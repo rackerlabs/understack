@@ -111,6 +111,11 @@ def _switch_reports(client, **outputs):
 
 
 @pytest.fixture(autouse=True)
+def hooks(mocker):
+    return mocker.patch.object(cisco_nxos_inspect.inspect_utils, "run_inspection_hooks")
+
+
+@pytest.fixture(autouse=True)
 def rules(mocker):
     return mocker.patch.object(cisco_nxos_inspect.engine, "apply_rules")
 
@@ -155,7 +160,7 @@ def test_inspect_creates_no_ports(task, client, mocker):
     port.assert_not_called()
 
 
-def test_inspect_stores_inspection_data(task, client, store, rules):
+def test_inspect_stores_inspection_data(task, client, store, rules, hooks):
     CiscoNxosInspect().inspect_hardware(task)
 
     inventory = {
@@ -197,6 +202,7 @@ def test_inspect_stores_inspection_data(task, client, store, rules):
             },
         ],
     }
+    hooks.assert_called_once_with(task, inventory, {}, [], None)
     store.assert_called_once_with(task.node, inventory, {}, task.context)
     rules.assert_called_once_with(task, inventory, {}, "main")
 
@@ -308,6 +314,27 @@ def test_inventory_leaves_out_what_is_not_reported(task, client, store):
 )
 def test_memory(version, expected):
     assert cisco_nxos_inspect.memory(version) == expected
+
+
+def test_no_inspection_hooks_by_default(mocker):
+    validate = mocker.patch.object(
+        cisco_nxos_inspect.inspect_utils, "validate_inspection_hooks"
+    )
+    assert CiscoNxosInspect().hooks is validate.return_value
+    validate.assert_called_once_with("cisco_nxos", [])
+
+
+def test_configured_inspection_hooks_are_loaded(mocker):
+    conf = cisco_nxos_inspect.CONF
+    conf.set_override("inspection_hooks", " first, ,second ", group="cisco_nxos")
+    validate = mocker.patch.object(
+        cisco_nxos_inspect.inspect_utils, "validate_inspection_hooks"
+    )
+    try:
+        CiscoNxosInspect()
+    finally:
+        conf.clear_override("inspection_hooks", group="cisco_nxos")
+    validate.assert_called_once_with("cisco_nxos", ["first", "second"])
 
 
 @pytest.mark.parametrize(
