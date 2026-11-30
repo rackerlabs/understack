@@ -35,6 +35,7 @@ def task():
 def client(mocker):
     client = MagicMock()
     client.__enter__.return_value = client
+    client.url = "https://192.0.2.20/ins"
     client.show_version.return_value = dict(VERSION)
     mocker.patch.object(nxos_api, "NxosClient", return_value=client)
     return client
@@ -129,6 +130,6 @@ def test_nothing_reported_is_unsupported(task, client, sync):
 )
 def test_cache_failure(task, client, sync, error):
     client.show_version.side_effect = error
-    with pytest.raises(exception.IronicException, match=r"192\.0\.2\.20"):
+    with pytest.raises(exception.IronicException, match=r"https://192\.0\.2\.20/ins: "):
         CiscoNxosFirmware().cache_firmware_components(task)
     sync.assert_not_called()

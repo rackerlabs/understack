@@ -10,13 +10,48 @@ from oslo_log import log
 
 LOG = log.getLogger(__name__)
 
-TIMEOUT = 60
+# A switch with NX-API disabled or filtered drops the connection rather than
+# refusing it, so fail fast on connect; commands such as ``show interface`` on
+# a large chassis can take a while to answer.
+CONNECT_TIMEOUT = 10
+READ_TIMEOUT = 60
 
 LLDP_CHASSIS_ID_SWITCH = re.compile(r"^\s*lldp chassis-id switch\s*$", re.MULTILINE)
 
 
+NXAPI_HINT = (
+    "check 'show nxapi' on the switch: the feature is enabled, it listens on "
+    "this port and in the VRF the conductor reaches (usually management), "
+    "and no ACL drops the conductor"
+)
+
+
 class NxosApiError(Exception):
     """NX-API rejected a request or returned an unusable response."""
+
+
+def describe_error(e: Exception) -> str:
+    """Return a short operator-facing reason for a failed NX-API call.
+
+    Takes an :class:`NxosApiError` or a :class:`requests.RequestException`.
+    The latter's text is urllib3's retry wrapper, so the useful cause is
+    pulled out and a hint added where the cause is usually the switch config.
+    """
+    if isinstance(e, requests.ConnectTimeout):
+        return f"timed out connecting after {CONNECT_TIMEOUT}s; {NXAPI_HINT}"
+    if isinstance(e, requests.ReadTimeout):
+        return f"the switch did not answer within {READ_TIMEOUT}s"
+    if isinstance(e, requests.exceptions.SSLError):
+        return f"TLS failed: {_root_cause(e)}"
+    if isinstance(e, requests.ConnectionError):
+        return f"cannot connect: {_root_cause(e)}; {NXAPI_HINT}"
+    return str(e)
+
+
+def _root_cause(e: Exception) -> str:
+    """Return the innermost reason urllib3 wrapped in a requests error."""
+    reason = getattr(e.args[0], "reason", None) if e.args else None
+    return str(reason or e)
 
 
 def rows(body: dict, table: str, row: str) -> list[dict]:
@@ -156,7 +191,7 @@ class NxosClient:
             self.url,
             json=payload,
             headers={"Content-Type": "application/json-rpc"},
-            timeout=TIMEOUT,
+            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
         )
         status = resp.status_code
         if status in (401, 403):

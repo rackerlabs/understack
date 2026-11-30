@@ -1,6 +1,9 @@
+import re
 from unittest.mock import Mock
 
 import pytest
+import requests
+import urllib3
 
 from ironic_understack.utils import nxos_api
 
@@ -279,3 +282,43 @@ def test_show_version():
     client, session = _client(_response(json={"result": {"body": {"v": "1"}}}))
     assert client.show_version() == {"v": "1"}
     assert session.post.call_args.kwargs["json"][0]["params"]["cmd"] == ("show version")
+
+
+def test_show_fails_fast_on_connect():
+    client, session = _client(
+        _response(json={"jsonrpc": "2.0", "result": {"body": {}}, "id": 1})
+    )
+    client.show("show version")
+    assert session.post.call_args.kwargs["timeout"] == (
+        nxos_api.CONNECT_TIMEOUT,
+        nxos_api.READ_TIMEOUT,
+    )
+
+
+def _wrapped(cls, reason):
+    """Build a requests error the way requests wraps a urllib3 MaxRetryError."""
+    return cls(urllib3.exceptions.MaxRetryError(None, "/ins", reason=reason))
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _wrapped(requests.ConnectTimeout, TimeoutError("timed out")),
+            r"timed out connecting after 10s; check 'show nxapi'",
+        ),
+        (requests.ReadTimeout("read timed out"), r"did not answer within 60s"),
+        (
+            _wrapped(requests.exceptions.SSLError, OSError("bad handshake")),
+            r"^TLS failed: bad handshake$",
+        ),
+        (
+            _wrapped(requests.ConnectionError, OSError("Connection refused")),
+            r"^cannot connect: Connection refused; check 'show nxapi'",
+        ),
+        (requests.ConnectionError("unreachable"), r"^cannot connect: unreachable;"),
+        (nxos_api.NxosApiError("'show version': denied"), r"^'show version': denied$"),
+    ],
+)
+def test_describe_error(error, expected):
+    assert re.search(expected, nxos_api.describe_error(error))

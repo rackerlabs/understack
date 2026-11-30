@@ -44,9 +44,9 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
 
     def inspect_hardware(self, task):
         node = task.node
-        address = node.driver_info["nxos_address"]
+        client = cisco_nxos_base.client(node)
         try:
-            with cisco_nxos_base.client(node) as client:
+            with client:
                 version, iface_body, vdc_body = client.show_many(
                     ["show version", "show interface", "show vdc detail"]
                 )
@@ -66,7 +66,7 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
                 )
         except (nxos_api.NxosApiError, requests.RequestException) as e:
             raise exception.HardwareInspectionFailure(
-                error=f"NX-OS {address}: {e}"
+                error=f"NX-API {client.url}: {nxos_api.describe_error(e)}"
             ) from e
 
         if chassis_mac:

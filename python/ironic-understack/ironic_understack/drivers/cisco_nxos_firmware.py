@@ -34,13 +34,14 @@ class CiscoNxosFirmware(CiscoNxosInterface, base.FirmwareInterface):
     @base.service_step(requires_ramdisk=False)
     def cache_firmware_components(self, task):
         """Store or update the switch's NX-OS release on the node."""
-        address = task.node.driver_info["nxos_address"]
+        client = cisco_nxos_base.client(task.node)
         try:
-            with cisco_nxos_base.client(task.node) as client:
+            with client:
                 version = client.show_version()
         except (nxos_api.NxosApiError, requests.RequestException) as e:
             raise exception.IronicException(
-                f"Cannot read the firmware version from NX-OS {address}: {e}"
+                f"Cannot read the firmware version from NX-API {client.url}: "
+                f"{nxos_api.describe_error(e)}"
             ) from e
         record_versions(task, version)
 

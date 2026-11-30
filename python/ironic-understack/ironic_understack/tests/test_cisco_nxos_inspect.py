@@ -47,6 +47,7 @@ def task():
 def client(mocker):
     client = MagicMock()
     client.__enter__.return_value = client
+    client.url = "https://192.0.2.20/ins"
     client.show_many.return_value = [dict(VERSION), SHOW_INTERFACE, SHOW_VDC]
     client.show_text.return_value = "feature lldp\n"
     mocker.patch.object(nxos_api, "NxosClient", return_value=client)
@@ -251,7 +252,9 @@ def test_unnamed_node_uses_uuid_in_port_names(task, client, port_cls):
 def test_inspect_failure(task, client, port_cls, error):
     client.show_many.side_effect = error
 
-    with pytest.raises(exception.HardwareInspectionFailure, match=r"192\.0\.2\.20"):
+    with pytest.raises(
+        exception.HardwareInspectionFailure, match=r"https://192\.0\.2\.20/ins: "
+    ):
         CiscoNxosInspect().inspect_hardware(task)
     port_cls.assert_not_called()
     task.node.save.assert_not_called()
