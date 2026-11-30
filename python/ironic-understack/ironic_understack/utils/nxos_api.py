@@ -104,15 +104,18 @@ class NxosClient:
 
     def __init__(
         self,
-        address: str,
+        url: str,
         username: str,
         password: str,
         verify: bool | str = False,
         session: requests.Session | None = None,
     ):
-        """:param verify: as for requests: a bool or a path to a CA bundle."""
-        self.address = address
-        self.url = f"https://{address}/ins"
+        """Create a client for one switch.
+
+        :param url: the NX-API endpoint, e.g. ``https://192.0.2.20/ins``.
+        :param verify: as for requests: a bool or a path to a CA bundle.
+        """
+        self.url = url
         self.session = session or requests.Session()
         self.session.verify = verify
         self.session.auth = (username, password)

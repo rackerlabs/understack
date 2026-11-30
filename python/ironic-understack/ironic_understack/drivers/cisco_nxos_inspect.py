@@ -28,8 +28,7 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
     (``properties['chassis_mac']``), creates a baremetal port for each
     physical Ethernet interface carrying that interface's burned-in MAC, and
     stores inspection data (see :func:`_inspection_data`), whose
-    ``system_vendor`` holds the make, model and serial number as redfish
-    inspection does.
+    ``system_vendor`` holds the make, model and serial number.
 
     A server's LLDP chassis ID matches a port's MAC when the switch sends
     per-interface chassis IDs (the NX-OS default), or ``chassis_mac`` when it
@@ -148,8 +147,8 @@ def _inspection_data(
 def system_vendor(version: dict) -> dict[str, str]:
     """Return the inventory's ``system_vendor`` from ``show version``.
 
-    Shaped like redfish inspection's: ``manufacturer``, ``product_name`` (the
-    chassis model) and ``serial_number``, each left out if not reported.
+    Has ``manufacturer``, ``product_name`` (the chassis model) and
+    ``serial_number``, each left out if not reported.
     """
     found = {
         "manufacturer": version.get("manufacturer") or MANUFACTURER,

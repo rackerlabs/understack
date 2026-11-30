@@ -92,7 +92,7 @@ def test_inspect_creates_a_port_per_interface(task, client, port_cls):
     assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
 
     nxos_api.NxosClient.assert_called_once_with(
-        "192.0.2.20", "svc", "example-pw", verify=False
+        "https://192.0.2.20/ins", "svc", "example-pw", verify=False
     )
     client.show_many.assert_called_once_with(
         ["show version", "show interface", "show vdc detail"]

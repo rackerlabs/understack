@@ -95,7 +95,7 @@ def test_cache_creates_components(task, client, sync):
 
     client.__exit__.assert_called_once()
     nxos_api.NxosClient.assert_called_once_with(
-        "192.0.2.20", "svc", "example-pw", verify=False
+        "https://192.0.2.20/ins", "svc", "example-pw", verify=False
     )
     created = [c.kwargs for c in objects.FirmwareComponent.call_args_list]
     assert [(c["component"], c["current_version"]) for c in created] == [

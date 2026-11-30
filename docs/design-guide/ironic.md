@@ -58,7 +58,10 @@ client, device dictionary) as the node's firmware components.
 The `cisco_nxos` hardware type is a `netdev` for Cisco NX-OS (Nexus) switches.
 It replaces the `netdev` inspect and firmware interfaces with `cisco_nxos`
 ones, which talk to NX-API (JSON-RPC over HTTPS) at
-`driver_info['nxos_address']`. The switch needs `feature nxapi`. Both
+`driver_info['nxos_address']`. That is a URL such as
+`https://192.0.2.20:8443`: https is assumed if the scheme is missing, the
+port may be omitted, and the path defaults to `/ins` (NX-API's endpoint)
+unless one is given. The switch needs `feature nxapi`. Both
 interfaces only run `show` commands and never change the switch
 configuration. The no-op interfaces remain available as fallbacks.
 

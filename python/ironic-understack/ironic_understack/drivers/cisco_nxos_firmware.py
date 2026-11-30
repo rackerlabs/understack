@@ -61,7 +61,7 @@ def nxos_version(version: dict) -> str | None:
 
 
 def components_from_show_version(version: dict) -> list[dict]:
-    """Return the ``nxos`` component, or nothing if no release is reported."""
+    """Return the ``nxos`` component, or the empty list if no release is reported."""
     release = nxos_version(version)
     if not release:
         return []

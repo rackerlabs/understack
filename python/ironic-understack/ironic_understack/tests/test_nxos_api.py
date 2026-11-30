@@ -17,7 +17,9 @@ def _response(status=200, json=None):
 def _client(resp):
     session = Mock()
     session.post.return_value = resp
-    client = nxos_api.NxosClient("192.0.2.20", "svc", "example-pw", session=session)
+    client = nxos_api.NxosClient(
+        "https://192.0.2.20/ins", "svc", "example-pw", session=session
+    )
     return client, session
 
 
