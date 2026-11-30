@@ -371,3 +371,44 @@ def test_parse_transceivers_skips_empty_ports():
 )
 def test_parse_cpu_count(body, expected):
     assert nxos_api.parse_cpu_count(body) == expected
+
+
+def test_show_many_reports_a_batch_wide_error_for_each_command():
+    client, _ = _client(
+        _response(
+            status=500,
+            json={
+                "jsonrpc": "2.0",
+                "error": {"message": "Request too large", "code": -32600},
+                "id": None,
+            },
+        )
+    )
+    results = client.show_many(["show version", "show interface"])
+    assert [str(r) for r in results] == [
+        "'show version': Request too large",
+        "'show interface': Request too large",
+    ]
+
+
+def test_show_many_unmatched_success_is_still_no_response():
+    client, _ = _client(_response(json={"result": {"body": {"a": 1}}, "id": 9}))
+    results = client.show_many(["show version", "show interface"])
+    assert [str(r) for r in results] == [
+        "'show version': no response",
+        "'show interface': no response",
+    ]
+
+
+def test_show_many_partial_answer_is_not_a_batch_error():
+    client, _ = _client(
+        _response(
+            json=[
+                {"result": {"body": {"a": 1}}, "id": 1},
+                {"error": {"message": "boom"}, "id": None},
+            ]
+        )
+    )
+    results = client.show_many(["show version", "show interface"])
+    assert results[0] == {"a": 1}
+    assert str(results[1]) == "'show interface': no response"

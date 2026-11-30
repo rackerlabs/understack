@@ -183,6 +183,19 @@ def parse_cpu_count(body: dict) -> int | None:
     return len(rows(body, "TABLE_cpu_usage", "ROW_cpu_usage")) or None
 
 
+def _batch_error(by_id: dict[str, dict], count: int) -> dict | None:
+    """Return the error NX-API sent for a whole batch, or None.
+
+    A batch NX-API rejects outright (for example as too large) gets one
+    error answer that matches none of the commands' ids, often with a null
+    id. That error then applies to every command.
+    """
+    if len(by_id) != 1 or any(str(n) in by_id for n in range(1, count + 1)):
+        return None
+    (entry,) = by_id.values()
+    return entry if entry.get("error") else None
+
+
 class NxosClient:
     """Run ``show`` commands on a switch over NX-API.
 
@@ -262,10 +275,11 @@ class NxosClient:
         if len(commands) == 1 and len(by_id) == 1:
             # A lone answer belongs to the lone command, whatever its id says.
             by_id = {"1": next(iter(by_id.values()))}
+        batch_error = _batch_error(by_id, len(commands))
 
         results: list[dict | NxosApiError] = []
         for n, command in enumerate(commands, start=1):
-            entry = by_id.get(str(n))
+            entry = by_id.get(str(n), batch_error)
             if entry is None:
                 results.append(NxosApiError(f"{command!r}: no response"))
             elif error := entry.get("error"):
