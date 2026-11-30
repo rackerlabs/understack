@@ -63,8 +63,7 @@ def test_steps_are_registered():
 
 
 def test_components_from_show_version():
-    # bios_ver_str is in the output but is not recorded.
-    (nxos,) = cisco_nxos_firmware.components_from_show_version(VERSION)
+    nxos, bios = cisco_nxos_firmware.components_from_show_version(VERSION)
     assert nxos == {
         "component": "nxos",
         "current_version": "10.3(4a)",
@@ -72,6 +71,21 @@ def test_components_from_show_version():
         "model": None,
         "serial_number": None,
     }
+    assert bios == {**nxos, "component": "bios", "current_version": "07.69"}
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ({"nxos_ver_str": "10.3(4a)"}, ["nxos"]),
+        ({"bios_ver_str": "07.69"}, ["bios"]),
+        ({"nxos_ver_str": "10.3(4a)", "bios_ver_str": "  "}, ["nxos"]),
+        ({"bios_ver_str": 7}, []),
+    ],
+)
+def test_components_are_each_only_recorded_if_reported(version, expected):
+    found = cisco_nxos_firmware.components_from_show_version(version)
+    assert [c["component"] for c in found] == expected
 
 
 def test_older_releases_report_the_system_version():
@@ -101,6 +115,7 @@ def test_cache_creates_components(task, client, sync):
     created = [c.kwargs for c in objects.FirmwareComponent.call_args_list]
     assert [(c["component"], c["current_version"]) for c in created] == [
         ("nxos", "10.3(4a)"),
+        ("bios", "07.69"),
     ]
 
 

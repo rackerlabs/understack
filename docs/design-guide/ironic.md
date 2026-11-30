@@ -65,7 +65,7 @@ unless one is given. The switch needs `feature nxapi`. Both
 interfaces only run `show` commands and never change the switch
 configuration. The no-op interfaces remain available as fallbacks.
 
-- **inspect** records the NX-OS release as a firmware component and
+- **inspect** records the NX-OS and BIOS versions as firmware components and
   creates a baremetal port named `<node>:<interface>` (e.g.
   `f20-3-1:Ethernet1/5`) for each physical Ethernet interface, with the
   interface's burned-in MAC as its address and PXE disabled. It also records
@@ -95,7 +95,8 @@ configuration. The no-op interfaces remain available as fallbacks.
   The structured commands go to the switch in one NX-API request.
 - **firmware** does not flash anything. Its `cache_firmware_components` step
   (a verify, manual clean, and service step) records the running NX-OS release
-  as the `nxos` firmware component.
+  and BIOS version from `show version` as the `nxos` and `bios` firmware
+  components, each only if reported.
 
 Credentials are read from `driver_info`, named like the redfish driver's:
 `nxos_username`, `nxos_password`, and `nxos_verify_ca` (a Boolean or a path to

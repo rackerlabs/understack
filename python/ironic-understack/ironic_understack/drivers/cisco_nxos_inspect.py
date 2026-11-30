@@ -107,12 +107,12 @@ def _optional(node, read, what: str):
 
 
 def _record_firmware(task, version: dict) -> None:
-    """Record the NX-OS release; a switch reporting none does not fail inspect."""
+    """Record the NX-OS and BIOS versions; none reported does not fail inspect."""
     try:
         cisco_nxos_firmware.record_versions(task, version)
     except exception.UnsupportedDriverExtension:
         LOG.warning(
-            "[node:%s] show version reported no NX-OS release",
+            "[node:%s] show version reported no NX-OS or BIOS version",
             task.node.uuid,
         )
 
