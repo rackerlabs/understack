@@ -198,6 +198,7 @@ nav:
       - operator-guide/flavors.md
       - operator-guide/server-firmware-update.md
       - operator-guide/diagnostics-archives.md
+      - operator-guide/supportassist-client-trust.md
       - operator-guide/bmc-password.md
     - 'Platform Services':
       - operator-guide/argocd-helm-chart.md

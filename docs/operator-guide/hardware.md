@@ -19,6 +19,8 @@ individual physical machine. Start with the task you need to perform:
   console.
 - [Server Firmware Updates](server-firmware-update.md) — update firmware from
   the operator side.
+- [SupportAssist HTTPS Trust](supportassist-client-trust.md) — provision CA trust
+  for diagnostic uploads while preserving existing certificates.
 - [BMC Password](bmc-password.md) — retrieve the generated password for a
   server's management controller.
 

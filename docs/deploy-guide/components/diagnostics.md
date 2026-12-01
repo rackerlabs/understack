@@ -11,13 +11,13 @@ deploy_overrides:
 ---
 # diagnostics
 
-Receives diagnostic files that BMCs upload over HTTP and lets NodeDash read
+Receives diagnostic files that BMCs upload through Envoy and lets NodeDash read
 them back. Each kind of file has its own top-level directory, named in the URL.
 Dell SupportAssist collections use `supportassist`. A new kind needs no chart
 change: the client uploads under a new name.
 
 ```text
-iDRAC --PUT /diagnostics/<kind>/<node-uuid>/<file>--> internal gateway :80
+iDRAC --HTTPS PUT /diagnostics/<kind>/<node-uuid>/<file>--> gateway :443
         --> Service diagnostics :8080 --> /data/<kind>/<node-uuid>/<file>
 
 NodeDash --GET https://diagnostics.<site>/archives/<kind>/<node-uuid>/ (basic auth)
@@ -54,8 +54,9 @@ Set these up for each site:
    the Secret `diagnostics-download-auth` with one key, `htpasswd`, holding
    an NGINX password file. The pod does not start without it.
 2. **Upload route.** In `$CLUSTER_NAME/envoy-configs/`, add an HTTPRoute on
-   the internal gateway that sends `PUT /diagnostics/` to Service
-   `diagnostics` port `8080`. Allow long requests (15 minutes on iad3-dev).
+   the diagnostics HTTPS listener that sends `PUT /diagnostics/` to Service
+   `diagnostics` port `8080`. TLS terminates at Envoy. Allow long requests
+   (15 minutes).
 
     ```yaml
     apiVersion: gateway.networking.k8s.io/v1
@@ -65,8 +66,11 @@ Set these up for each site:
       namespace: understack-diagnostics
     spec:
       parentRefs:
-        - name: internal-gateway
+        - name: external-gateway
           namespace: envoy-gateway
+          sectionName: diagnostics
+      hostnames:
+        - diagnostics.<site>.undercloud.rackspace.net
       rules:
         - matches:
             - path: {type: PathPrefix, value: /diagnostics/}
@@ -76,8 +80,10 @@ Set these up for each site:
           timeouts: {request: 15m, backendRequest: 15m}
     ```
 
-3. **Read hostname.** In `$CLUSTER_NAME/envoy-configs/values.yaml`, add an
-   `fqdn` entry that publishes Service `diagnostics` port `8081`.
+3. **Diagnostics hostname.** In `$CLUSTER_NAME/envoy-configs/values.yaml`,
+   add an `fqdn` entry that creates the HTTPS listener and publishes Service
+   `diagnostics` port `8081` for reads. The more specific PUT route above
+   sends uploads to port `8080` on the same hostname.
 
     ```yaml
     - fqdn: diagnostics.<site>.undercloud.rackspace.net
@@ -89,8 +95,9 @@ Set these up for each site:
 
 4. **Ironic share URL (SupportAssist).** In `$CLUSTER_NAME/ironic/values.yaml`,
    set `conf.ironic.drac.support_assist_share_url` to
-   `http://<internal gateway IP>/diagnostics/supportassist/{node_uuid}/`. Use
-   the IP, not a hostname: many iDRACs have no DNS servers configured.
+   `https://diagnostics.<site>.undercloud.rackspace.net/diagnostics/supportassist/{node_uuid}/`.
+   Use the diagnostics certificate hostname. Each iDRAC must resolve that
+   hostname and reach the gateway on TCP 443.
 5. **NodeDash (SupportAssist).** Set `SUPPORT_ASSIST_ARCHIVE_URL` to
    `https://diagnostics.<site>.undercloud.rackspace.net/archives/supportassist/`
    and give NodeDash the reader username and password.
@@ -98,13 +105,27 @@ Set these up for each site:
 Optional: `$CLUSTER_NAME/understack-diagnostics/values.yaml` with
 `storageClassName` (default `openebs-lvm`) and `storageSize` (default `40Gi`).
 
+### HTTPS trust
+
+Uploads use
+`https://diagnostics.<site>.undercloud.rackspace.net/diagnostics/supportassist/{node_uuid}/`
+with certificate verification enabled (`IgnoreCertWarning=Off`). Each iDRAC
+must resolve the diagnostics hostname, reach the gateway on TCP 443, and trust
+its certificate chain. The supplied gateway listeners and routes require the
+diagnostics hostname; they do not support IP URLs.
+
+Before changing a site's Ironic share URL, follow the
+[SupportAssist HTTPS trust procedure](../../operator-guide/supportassist-client-trust.md)
+to provision and verify trust on each target iDRAC.
+
 ## Behavior
 
 - **Uploads** need no credentials. A NetworkPolicy lets only the
   `envoy-gateway` namespace reach the pods, so anything that can reach the
-  internal route can upload or overwrite a file of any kind. Never expose that
-  route externally. Only `PUT` under `/diagnostics/` is accepted. It needs a
-  `Content-Length`, rejects query strings and allows up to 2 GiB.
+  upload route can upload or overwrite a file of any kind. HTTPS encrypts
+  uploads; it does not authenticate the uploader. Only `PUT` under
+  `/diagnostics/` is accepted. It
+  needs a `Content-Length`, rejects query strings and allows up to 2 GiB.
 - **Reads** need the reader password and allow only GET and HEAD. One
   credential reads every file of every kind, so keep it in NodeDash and away
   from browsers.
