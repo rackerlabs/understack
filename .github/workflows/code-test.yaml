@@ -151,12 +151,15 @@ jobs:
       pull-requests: write
       contents: read
     steps:
+      # No merge-multiple: every project's file is named junit.xml, and the
+      # artifacts download in parallel, so flattening them into one directory
+      # leaves a single file the downloads overwrote each other into. Download
+      # each artifact into its own junit/<artifact-name>/ subdirectory instead.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: junit-*
-          merge-multiple: true
           path: junit
       - uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
         with:
           check_name: Python test results
-          junit_files: junit/**/*.xml
+          files: junit/**/*.xml
