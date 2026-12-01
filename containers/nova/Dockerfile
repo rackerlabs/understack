@@ -6,7 +6,7 @@ FROM quay.io/airshipit/nova:${OPENSTACK_VERSION}-ubuntu_noble AS build
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # renovate: name=openstack/nova repo=https://github.com/rackerlabs/nova.git branch=understack/2026.1
-ARG NOVA_GIT_REF=8a5b33664945846f6d3a080d41f5a9c018a072d4
+ARG NOVA_GIT_REF=2951670bf9f406d51e02a47c8c72be9e1c57633c
 ADD --keep-git-dir=true https://github.com/rackerlabs/nova.git#${NOVA_GIT_REF} /src/nova
 RUN git -C /src/nova fetch --unshallow --tags
 
