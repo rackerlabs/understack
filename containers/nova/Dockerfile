@@ -12,6 +12,8 @@ RUN git -C /src/nova fetch --unshallow --tags
 
 ARG OPENSTACK_VERSION="required_argument"
 ADD https://releases.openstack.org/constraints/upper/${OPENSTACK_VERSION} /upper-constraints.txt
+# The Ironic retry backport requires newer openstacksdk and keystoneauth1 releases.
+RUN sed -i '/^openstacksdk==.*/d; /^keystoneauth1==.*/d' /upper-constraints.txt
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install \
