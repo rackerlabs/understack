@@ -14,6 +14,7 @@ dependencies = [
     "ironic>=39,<40",
     "pyyaml~=6.0",
     "requests",
+    "rfc3986",
 ]
 
 # REMOVE ME: delete this once we move away from patching a venv or we upgrade to a newer ironic base version

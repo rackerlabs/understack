@@ -1,14 +1,20 @@
 """What every Cisco NX-OS interface shares."""
 
+import rfc3986
 from ironic.common import exception
+from oslo_utils import netutils
 from oslo_utils import strutils
+from rfc3986 import exceptions as uri_exceptions
+from rfc3986 import validators as uri_validators
 
 from ironic_understack.conf import CONF
 from ironic_understack.utils import nxos_api
 
 REQUIRED_PROPERTIES = {
-    "nxos_address": "Address of the switch's management interface, "
-    "used for NX-API. Required.",
+    "nxos_address": "URL of the switch's NX-API. It must include the host "
+    "(the management interface's IP address) and may include a port. If the "
+    "scheme is missing, https is assumed; if the path is missing, /ins is "
+    "used. For example: https://192.0.2.20:8443. Required.",
 }
 OPTIONAL_PROPERTIES = {
     "nxos_username": "NX-API username. Defaults to [cisco_nxos] username; "
@@ -26,10 +32,10 @@ OPTIONAL_PROPERTIES = {
 class CiscoNxosInterface:
     """Mixin for NX-OS interfaces: each reaches the switch over NX-API.
 
-    Every setting is in driver_info under an ``nxos_`` prefix, named like the
-    redfish driver's (``nxos_address`` alongside ``redfish_address``). The
-    credentials and ``nxos_verify_ca`` fall back to the ``[cisco_nxos]``
-    config group when unset.
+    Every setting is in driver_info under an ``nxos_`` prefix.
+    ``nxos_address`` is the NX-API URL (see :func:`url`). The credentials and
+    ``nxos_verify_ca`` fall back to the ``[cisco_nxos]`` config group when
+    unset.
     """
 
     def get_properties(self):
@@ -46,6 +52,7 @@ class CiscoNxosInterface:
                 f"Node {node.uuid} is missing driver_info {', '.join(missing)} "
                 "and [cisco_nxos] has no default"
             )
+        url(node)
         _verify_ca(node)
 
 
@@ -58,7 +65,7 @@ def _setting(node, key: str):
 
 
 def _verify_ca(node) -> bool | str:
-    """Parse ``verify_ca`` the way the redfish driver parses its own."""
+    """Return ``verify_ca`` as a Boolean, or as a path to a CA bundle."""
     value = _setting(node, "verify_ca")
     if isinstance(value, bool):
         return value
@@ -73,10 +80,43 @@ def _verify_ca(node) -> bool | str:
         return value  # a path to a CA bundle
 
 
+def url(node) -> str:
+    """Return the NX-API endpoint for driver_info ``nxos_address``.
+
+    A bare IPv6 address is bracketed, https is assumed when the scheme is
+    missing, and a port may be given. The path is the endpoint; ``/ins``,
+    NX-API's default, is used when there is none.
+    """
+    address = node.driver_info["nxos_address"]
+    invalid = exception.InvalidParameterValue(
+        f"Node {node.uuid}: invalid driver_info nxos_address {address!r}"
+    )
+    if not isinstance(address, str):
+        raise invalid
+    address = netutils.escape_ipv6(address)
+    parsed = rfc3986.uri_reference(address)
+    if not parsed.scheme or not parsed.authority:
+        parsed = rfc3986.uri_reference(f"https://{address}")
+    validator = (
+        uri_validators.Validator()
+        .require_presence_of("scheme", "host")
+        .allow_schemes("http", "https")
+        .check_validity_of("scheme", "userinfo", "host", "port", "path")
+    )
+    try:
+        validator.validate(parsed)
+    except uri_exceptions.RFC3986Exception as e:
+        raise invalid from e
+    if parsed.userinfo or parsed.query or parsed.fragment:
+        raise invalid
+    path = parsed.path if parsed.path not in (None, "", "/") else "/ins"
+    return f"{parsed.scheme}://{parsed.authority}{path}"
+
+
 def client(node) -> nxos_api.NxosClient:
     """Return an NX-API client for the switch the node describes."""
     return nxos_api.NxosClient(
-        node.driver_info["nxos_address"],
+        url(node),
         _setting(node, "username"),
         _setting(node, "password"),
         verify=_verify_ca(node),

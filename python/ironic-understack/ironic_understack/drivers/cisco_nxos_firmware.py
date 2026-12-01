@@ -18,10 +18,10 @@ NXOS_VERSION_FIELDS = ("nxos_ver_str", "sys_ver_str", "kickstart_ver_str")
 
 
 class CiscoNxosFirmware(CiscoNxosInterface, base.FirmwareInterface):
-    """Record the NX-OS release a switch is running.
+    """Record the NX-OS release and BIOS version a switch is running.
 
-    Updating is not implemented; this only populates the node's firmware
-    components so the running NX-OS release is visible through the Ironic API.
+    Updating is not implemented; this only populates the node's ``nxos`` and
+    ``bios`` firmware components so they are visible through the Ironic API.
     """
 
     def update(self, task, settings):
@@ -33,20 +33,21 @@ class CiscoNxosFirmware(CiscoNxosInterface, base.FirmwareInterface):
     @base.clean_step(priority=0, requires_ramdisk=False)
     @base.service_step(requires_ramdisk=False)
     def cache_firmware_components(self, task):
-        """Store or update the switch's NX-OS release on the node."""
-        address = task.node.driver_info["nxos_address"]
+        """Store or update the switch's NX-OS and BIOS versions on the node."""
+        client = cisco_nxos_base.client(task.node)
         try:
-            with cisco_nxos_base.client(task.node) as client:
+            with client:
                 version = client.show_version()
         except (nxos_api.NxosApiError, requests.RequestException) as e:
             raise exception.IronicException(
-                f"Cannot read the firmware version from NX-OS {address}: {e}"
+                f"Cannot read the firmware version from NX-API {client.url}: "
+                f"{nxos_api.describe_error(e)}"
             ) from e
         record_versions(task, version)
 
 
 def record_versions(task, version: dict) -> None:
-    """Store the NX-OS release ``show version`` reported as a firmware component."""
+    """Store the versions ``show version`` reported as firmware components."""
     settings = components_from_show_version(version)
     if not settings:
         raise exception.UnsupportedDriverExtension(
@@ -60,19 +61,25 @@ def nxos_version(version: dict) -> str | None:
     return next((v for f in NXOS_VERSION_FIELDS if (v := version.get(f))), None)
 
 
+def bios_version(version: dict) -> str | None:
+    """Return the BIOS version from ``show version``."""
+    value = version.get("bios_ver_str")
+    return value.strip() or None if isinstance(value, str) else None
+
+
 def components_from_show_version(version: dict) -> list[dict]:
-    """Return the ``nxos`` component, or nothing if no release is reported."""
-    release = nxos_version(version)
-    if not release:
-        return []
+    """Return the ``nxos`` and ``bios`` components, each only if reported."""
+    found = {"nxos": nxos_version(version), "bios": bios_version(version)}
     return [
         {
-            "component": "nxos",
-            "current_version": release,
+            "component": component,
+            "current_version": current,
             # Make, model and serial describe the switch, not its firmware;
             # they are in the inspection data's system_vendor.
             "vendor": None,
             "model": None,
             "serial_number": None,
         }
+        for component, current in found.items()
+        if current
     ]

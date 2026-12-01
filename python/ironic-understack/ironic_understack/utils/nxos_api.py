@@ -3,20 +3,50 @@
 The switch needs ``feature nxapi``.
 """
 
-import re
-
 import requests
 from oslo_log import log
 
 LOG = log.getLogger(__name__)
 
-TIMEOUT = 60
+# A switch with NX-API disabled or filtered drops the connection rather than
+# refusing it, so fail fast on connect; commands such as ``show interface`` on
+# a large chassis can take a while to answer.
+CONNECT_TIMEOUT = 10
+READ_TIMEOUT = 60
 
-LLDP_CHASSIS_ID_SWITCH = re.compile(r"^\s*lldp chassis-id switch\s*$", re.MULTILINE)
+NXAPI_HINT = (
+    "check 'show nxapi' on the switch: the feature is enabled, it listens on "
+    "this port and in the VRF the conductor reaches (usually management), "
+    "and no ACL drops the conductor"
+)
 
 
 class NxosApiError(Exception):
     """NX-API rejected a request or returned an unusable response."""
+
+
+def describe_error(e: Exception) -> str:
+    """Return a short operator-facing reason for a failed NX-API call.
+
+    Takes an :class:`NxosApiError` or a :class:`requests.RequestException`.
+    The latter's text is urllib3's retry wrapper, so the useful cause is
+    pulled out and a hint added where the cause is usually the switch config.
+    """
+    if isinstance(e, requests.ConnectTimeout):
+        return f"timed out connecting after {CONNECT_TIMEOUT}s; {NXAPI_HINT}"
+    if isinstance(e, requests.ReadTimeout):
+        return f"the switch did not answer within {READ_TIMEOUT}s"
+    if isinstance(e, requests.exceptions.SSLError):
+        return f"TLS failed: {_root_cause(e)}"
+    if isinstance(e, requests.ConnectionError):
+        return f"cannot connect: {_root_cause(e)}; {NXAPI_HINT}"
+    return str(e)
+
+
+def _root_cause(e: Exception) -> str:
+    """Return the innermost reason urllib3 wrapped in a requests error."""
+    reason = getattr(e.args[0], "reason", None) if e.args else None
+    return str(reason or e)
 
 
 def rows(body: dict, table: str, row: str) -> list[dict]:
@@ -81,14 +111,89 @@ def parse_chassis_mac(body: dict) -> str | None:
     return None
 
 
-def parse_lldp_chassis_id(config: str) -> str:
-    """Return what LLDP sends as the chassis ID: ``switch`` or ``interface``.
+def _text(value) -> str | None:
+    """Return a reported string with NX-OS quoting and padding removed.
 
-    Takes ``show running-config lldp`` text. ``switch`` when
-    ``lldp chassis-id switch`` is configured (the switch MAC); otherwise
-    ``interface``, the NX-OS default (each interface's MAC).
+    ``show inventory`` quotes names and descriptions (``"Slot 1"``) and
+    reports a missing serial as ``N/A``; those become None, as does a
+    non-string or empty value.
     """
-    return "switch" if LLDP_CHASSIS_ID_SWITCH.search(config) else "interface"
+    if not isinstance(value, str):
+        return None
+    value = value.strip().strip('"').strip()
+    return None if value in ("", "N/A") else value
+
+
+def _compact(found: dict) -> dict:
+    """Drop the keys whose value was not reported."""
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def parse_inventory(body: dict) -> list[dict[str, str]]:
+    """Return the chassis, slots, power supplies and fans from ``show inventory``.
+
+    Each has ``name`` (e.g. ``Slot 1``) and, when reported, ``description``,
+    ``product_id``, ``version_id`` and ``serial_number``. Entries without a
+    name are skipped.
+    """
+    found = []
+    for row in rows(body, "TABLE_inv", "ROW_inv"):
+        item = _compact(
+            {
+                "name": _text(row.get("name")),
+                "description": _text(row.get("desc")),
+                "product_id": _text(row.get("productid")),
+                "version_id": _text(row.get("vendorid")),
+                "serial_number": _text(row.get("serialnum")),
+            }
+        )
+        if "name" in item:
+            found.append(item)
+    return found
+
+
+def parse_transceivers(body: dict) -> dict[str, dict[str, str]]:
+    """Return the present transceivers from ``show interface transceiver``.
+
+    Keyed by interface; each has, when reported, ``type`` (e.g.
+    ``SFP-H25GB-CU3M``), ``vendor``, ``part_number``, ``revision``,
+    ``serial_number`` and, for Cisco-coded optics, ``cisco_product_id``.
+    Empty ports are left out.
+    """
+    found = {}
+    for row in rows(body, "TABLE_interface", "ROW_interface"):
+        name = _text(row.get("interface"))
+        if not name or row.get("sfp") != "present":
+            continue
+        found[name] = _compact(
+            {
+                "type": _text(row.get("type")),
+                "vendor": _text(row.get("name")),
+                "part_number": _text(row.get("partnum")),
+                "revision": _text(row.get("rev")),
+                "serial_number": _text(row.get("serialnum")),
+                "cisco_product_id": _text(row.get("cisco_product_id")),
+            }
+        )
+    return found
+
+
+def parse_cpu_count(body: dict) -> int | None:
+    """Return the number of logical CPUs ``show system resources`` reports."""
+    return len(rows(body, "TABLE_cpu_usage", "ROW_cpu_usage")) or None
+
+
+def _batch_error(by_id: dict[str, dict], count: int) -> dict | None:
+    """Return the error NX-API sent for a whole batch, or None.
+
+    A batch NX-API rejects outright (for example as too large) gets one
+    error answer that matches none of the commands' ids, often with a null
+    id. That error then applies to every command.
+    """
+    if len(by_id) != 1 or any(str(n) in by_id for n in range(1, count + 1)):
+        return None
+    (entry,) = by_id.values()
+    return entry if entry.get("error") else None
 
 
 class NxosClient:
@@ -104,15 +209,18 @@ class NxosClient:
 
     def __init__(
         self,
-        address: str,
+        url: str,
         username: str,
         password: str,
         verify: bool | str = False,
         session: requests.Session | None = None,
     ):
-        """:param verify: as for requests: a bool or a path to a CA bundle."""
-        self.address = address
-        self.url = f"https://{address}/ins"
+        """Create a client for one switch.
+
+        :param url: the NX-API endpoint, e.g. ``https://192.0.2.20/ins``.
+        :param verify: as for requests: a bool or a path to a CA bundle.
+        """
+        self.url = url
         self.session = session or requests.Session()
         self.session.verify = verify
         self.session.auth = (username, password)
@@ -153,7 +261,7 @@ class NxosClient:
             self.url,
             json=payload,
             headers={"Content-Type": "application/json-rpc"},
-            timeout=TIMEOUT,
+            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
         )
         status = resp.status_code
         if status in (401, 403):
@@ -167,10 +275,11 @@ class NxosClient:
         if len(commands) == 1 and len(by_id) == 1:
             # A lone answer belongs to the lone command, whatever its id says.
             by_id = {"1": next(iter(by_id.values()))}
+        batch_error = _batch_error(by_id, len(commands))
 
         results: list[dict | NxosApiError] = []
         for n, command in enumerate(commands, start=1):
-            entry = by_id.get(str(n))
+            entry = by_id.get(str(n), batch_error)
             if entry is None:
                 results.append(NxosApiError(f"{command!r}: no response"))
             elif error := entry.get("error"):
@@ -200,19 +309,6 @@ class NxosClient:
         if isinstance(body, NxosApiError):
             raise body
         return body
-
-    def show_text(self, command: str) -> str:
-        """Run one ``show`` command and return its plain-text output.
-
-        For commands without structured output, such as ``show running-config``.
-        """
-        (result,) = self._run([command], "cli_ascii")
-        if isinstance(result, NxosApiError):
-            raise result
-        text = result.get("msg") or result.get("body") or ""
-        if not isinstance(text, str):
-            raise NxosApiError(f"{command!r}: expected text output, got {text!r}")
-        return text
 
     def show_version(self) -> dict:
         return self.show("show version")

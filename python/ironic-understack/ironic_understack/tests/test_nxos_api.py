@@ -1,6 +1,9 @@
+import re
 from unittest.mock import Mock
 
 import pytest
+import requests
+import urllib3
 
 from ironic_understack.utils import nxos_api
 
@@ -17,7 +20,9 @@ def _response(status=200, json=None):
 def _client(resp):
     session = Mock()
     session.post.return_value = resp
-    client = nxos_api.NxosClient("192.0.2.20", "svc", "example-pw", session=session)
+    client = nxos_api.NxosClient(
+        "https://192.0.2.20/ins", "svc", "example-pw", session=session
+    )
     return client, session
 
 
@@ -131,33 +136,6 @@ def test_parse_chassis_mac_not_reported(body):
     assert nxos_api.parse_chassis_mac(body) is None
 
 
-@pytest.mark.parametrize(
-    ("config", "expected"),
-    [
-        ("feature lldp\nlldp chassis-id switch\n", "switch"),
-        ("feature lldp\nlldp timer 10\n", "interface"),
-        ("!Command: show running-config lldp\n\nfeature lldp\n", "interface"),
-    ],
-    ids=["switch", "default", "header-only"],
-)
-def test_parse_lldp_chassis_id(config, expected):
-    assert nxos_api.parse_lldp_chassis_id(config) == expected
-
-
-def test_show_text_uses_cli_ascii():
-    client, session = _client(_response(json={"result": {"msg": "text\n"}}))
-    assert client.show_text("show running-config lldp") == "text\n"
-    assert session.post.call_args.kwargs["json"][0]["method"] == "cli_ascii"
-
-
-def test_show_text_raises_the_command_error():
-    client, _ = _client(
-        _response(status=500, json={"error": {"message": "Invalid"}, "id": 1})
-    )
-    with pytest.raises(nxos_api.NxosApiError, match="Invalid"):
-        client.show_text("show running-config lldp")
-
-
 def test_show_many_batches_into_one_request():
     client, session = _client(
         _response(
@@ -267,13 +245,170 @@ def test_list_wrapped_response_is_accepted():
     assert client.show("show version") == {"a": 1}
 
 
-def test_show_text_rejects_structured_output():
-    client, _ = _client(_response(json={"result": {"body": {"a": 1}}}))
-    with pytest.raises(nxos_api.NxosApiError, match="expected text"):
-        client.show_text("show running-config lldp")
-
-
 def test_show_version():
     client, session = _client(_response(json={"result": {"body": {"v": "1"}}}))
     assert client.show_version() == {"v": "1"}
     assert session.post.call_args.kwargs["json"][0]["params"]["cmd"] == ("show version")
+
+
+def test_show_fails_fast_on_connect():
+    client, session = _client(
+        _response(json={"jsonrpc": "2.0", "result": {"body": {}}, "id": 1})
+    )
+    client.show("show version")
+    assert session.post.call_args.kwargs["timeout"] == (
+        nxos_api.CONNECT_TIMEOUT,
+        nxos_api.READ_TIMEOUT,
+    )
+
+
+def _wrapped(cls, reason):
+    """Build a requests error the way requests wraps a urllib3 MaxRetryError."""
+    return cls(urllib3.exceptions.MaxRetryError(None, "/ins", reason=reason))
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _wrapped(requests.ConnectTimeout, TimeoutError("timed out")),
+            r"timed out connecting after 10s; check 'show nxapi'",
+        ),
+        (requests.ReadTimeout("read timed out"), r"did not answer within 60s"),
+        (
+            _wrapped(requests.exceptions.SSLError, OSError("bad handshake")),
+            r"^TLS failed: bad handshake$",
+        ),
+        (
+            _wrapped(requests.ConnectionError, OSError("Connection refused")),
+            r"^cannot connect: Connection refused; check 'show nxapi'",
+        ),
+        (requests.ConnectionError("unreachable"), r"^cannot connect: unreachable;"),
+        (nxos_api.NxosApiError("'show version': denied"), r"^'show version': denied$"),
+    ],
+)
+def test_describe_error(error, expected):
+    assert re.search(expected, nxos_api.describe_error(error))
+
+
+def test_parse_inventory_unquotes_and_drops_unreported():
+    body = {
+        "TABLE_inv": {
+            "ROW_inv": [
+                {
+                    "name": '"Slot 1"',
+                    "desc": '"48x10/25G + 6x40/100G Ethernet Module"',
+                    "productid": "N9K-C93180YC-FX3",
+                    "vendorid": "V06",
+                    "serialnum": "FDO00000001",
+                },
+                {
+                    "name": '"Fan 1"',
+                    "desc": "",
+                    "productid": "NXA-FAN-35CFM-PE",
+                    "serialnum": "N/A",
+                },
+                {"desc": '"no name"'},
+            ]
+        }
+    }
+    assert nxos_api.parse_inventory(body) == [
+        {
+            "name": "Slot 1",
+            "description": "48x10/25G + 6x40/100G Ethernet Module",
+            "product_id": "N9K-C93180YC-FX3",
+            "version_id": "V06",
+            "serial_number": "FDO00000001",
+        },
+        {"name": "Fan 1", "product_id": "NXA-FAN-35CFM-PE"},
+    ]
+
+
+def test_parse_inventory_handles_a_lone_row():
+    body = {"TABLE_inv": {"ROW_inv": {"name": '"Chassis"'}}}
+    assert nxos_api.parse_inventory(body) == [{"name": "Chassis"}]
+
+
+def test_parse_transceivers_skips_empty_ports():
+    body = {
+        "TABLE_interface": {
+            "ROW_interface": [
+                {
+                    "interface": "Ethernet1/49",
+                    "sfp": "present",
+                    "type": "QSFP-100G-SR1.2",
+                    "name": "ExampleVendor",
+                    "partnum": "ON-0002",
+                    "rev": "1C",
+                    "serialnum": "XCVR0002",
+                    "nom_bitrate": 25500,
+                    "cisco_product_id": "QSFP-100G-SR1.2",
+                },
+                {"interface": "Ethernet1/50", "sfp": "not present"},
+                {"sfp": "present", "type": "SFP-10G-SR"},
+            ]
+        }
+    }
+    assert nxos_api.parse_transceivers(body) == {
+        "Ethernet1/49": {
+            "type": "QSFP-100G-SR1.2",
+            "vendor": "ExampleVendor",
+            "part_number": "ON-0002",
+            "revision": "1C",
+            "serial_number": "XCVR0002",
+            "cisco_product_id": "QSFP-100G-SR1.2",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"TABLE_cpu_usage": {"ROW_cpu_usage": [{"cpuid": 0}, {"cpuid": 1}]}}, 2),
+        ({"TABLE_cpu_usage": {"ROW_cpu_usage": {"cpuid": 0}}}, 1),
+        ({}, None),
+    ],
+)
+def test_parse_cpu_count(body, expected):
+    assert nxos_api.parse_cpu_count(body) == expected
+
+
+def test_show_many_reports_a_batch_wide_error_for_each_command():
+    client, _ = _client(
+        _response(
+            status=500,
+            json={
+                "jsonrpc": "2.0",
+                "error": {"message": "Request too large", "code": -32600},
+                "id": None,
+            },
+        )
+    )
+    results = client.show_many(["show version", "show interface"])
+    assert [str(r) for r in results] == [
+        "'show version': Request too large",
+        "'show interface': Request too large",
+    ]
+
+
+def test_show_many_unmatched_success_is_still_no_response():
+    client, _ = _client(_response(json={"result": {"body": {"a": 1}}, "id": 9}))
+    results = client.show_many(["show version", "show interface"])
+    assert [str(r) for r in results] == [
+        "'show version': no response",
+        "'show interface': no response",
+    ]
+
+
+def test_show_many_partial_answer_is_not_a_batch_error():
+    client, _ = _client(
+        _response(
+            json=[
+                {"result": {"body": {"a": 1}}, "id": 1},
+                {"error": {"message": "boom"}, "id": None},
+            ]
+        )
+    )
+    results = client.show_many(["show version", "show interface"])
+    assert results[0] == {"a": 1}
+    assert str(results[1]) == "'show interface': no response"

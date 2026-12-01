@@ -69,7 +69,10 @@ def test_client_falls_back_to_config(conf, node, nxos_client):
     assert cisco_nxos_base.client(node) is nxos_client.return_value
 
     nxos_client.assert_called_once_with(
-        "192.0.2.20", "cfg-svc", "cfg-pw", verify="/etc/ssl/switch-ca.pem"
+        "https://192.0.2.20/ins",
+        "cfg-svc",
+        "cfg-pw",
+        verify="/etc/ssl/switch-ca.pem",
     )
 
 
@@ -84,7 +87,9 @@ def test_driver_info_overrides_config(conf, node, nxos_client):
 
     cisco_nxos_base.client(node)
 
-    nxos_client.assert_called_once_with("192.0.2.20", "svc", "example-pw", verify=False)
+    nxos_client.assert_called_once_with(
+        "https://192.0.2.20/ins", "svc", "example-pw", verify=False
+    )
 
 
 @pytest.mark.parametrize(
@@ -107,4 +112,41 @@ def test_verify_ca(conf, node, value, expected):
 def test_invalid_verify_ca_fails_validation(conf, node):
     node.driver_info["nxos_verify_ca"] = 1
     with pytest.raises(exception.InvalidParameterValue):
+        CiscoNxosInspect().validate(Mock(node=node))
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("192.0.2.20", "https://192.0.2.20/ins"),
+        ("192.0.2.20:8443", "https://192.0.2.20:8443/ins"),
+        ("https://192.0.2.20", "https://192.0.2.20/ins"),
+        ("https://192.0.2.20/", "https://192.0.2.20/ins"),
+        ("https://192.0.2.20:8443", "https://192.0.2.20:8443/ins"),
+        ("http://192.0.2.20:8080", "http://192.0.2.20:8080/ins"),
+        ("https://192.0.2.20:8443/api/ins", "https://192.0.2.20:8443/api/ins"),
+        ("switch.example.com", "https://switch.example.com/ins"),
+        ("2001:db8::20", "https://[2001:db8::20]/ins"),
+        ("https://[2001:db8::20]:8443", "https://[2001:db8::20]:8443/ins"),
+    ],
+)
+def test_url(node, address, expected):
+    node.driver_info["nxos_address"] = address
+    assert cisco_nxos_base.url(node) == expected
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        42,
+        "ftp://192.0.2.20",
+        "https://192.0.2.20:notaport",
+        "https://svc:example-pw@192.0.2.20",
+        "https://192.0.2.20/ins?x=1",
+        "https://192.0.2.20/ins#frag",
+    ],
+)
+def test_invalid_address_fails_validation(conf, node, address):
+    node.driver_info["nxos_address"] = address
+    with pytest.raises(exception.InvalidParameterValue, match="nxos_address"):
         CiscoNxosInspect().validate(Mock(node=node))

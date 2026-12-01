@@ -12,8 +12,11 @@ from ironic_understack.utils import nxos_api
 
 VERSION = {
     "nxos_ver_str": "10.3(4a)",
-    "chassis_id": "Nexus9000 C93180YC-FX Chassis",
+    "chassis_id": "cisco Nexus9000 C93180YC-FX Chassis",
     "proc_board_id": "FDO00000001",
+    "cpu_name": "Intel(R) Xeon(R) CPU D-1526 @ 1.80GHz",
+    "memory": 16312092,
+    "mem_type": "kB",
 }
 SHOW_INTERFACE = {
     "TABLE_interface": {
@@ -24,14 +27,59 @@ SHOW_INTERFACE = {
     }
 }
 SHOW_VDC = {"TABLE_vdc": {"ROW_vdc": {"vdc_id": "1", "mac": "00de.fb00.0000"}}}
+SHOW_RESOURCES = {
+    "TABLE_cpu_usage": {"ROW_cpu_usage": [{"cpuid": n} for n in range(8)]}
+}
+SHOW_INVENTORY = {
+    "TABLE_inv": {
+        "ROW_inv": [
+            {
+                "name": '"Chassis"',
+                "desc": '"Nexus9000 C93180YC-FX Chassis"',
+                "productid": "N9K-C93180YC-FX",
+                "vendorid": "V06",
+                "serialnum": "FDO00000001",
+            },
+            {
+                "name": '"Fan 1"',
+                "desc": '"Nexus9000 C93180YC-FX Chassis Fan Module"',
+                "productid": "NXA-FAN-30CFM-B",
+                "vendorid": "V01",
+                "serialnum": "N/A",
+            },
+        ]
+    }
+}
+SHOW_TRANSCEIVER = {
+    "TABLE_interface": {
+        "ROW_interface": [
+            {
+                "interface": "Ethernet1/1",
+                "sfp": "present",
+                "type": "SFP-H25GB-CU3M",
+                "name": "ExampleVendor",
+                "partnum": "ON-0001",
+                "rev": "A0",
+                "serialnum": "XCVR0001",
+            },
+            {"interface": "Ethernet1/2", "sfp": "not present"},
+        ]
+    }
+}
+OUTPUTS = [
+    VERSION,
+    SHOW_INTERFACE,
+    SHOW_VDC,
+    SHOW_RESOURCES,
+    SHOW_INVENTORY,
+    SHOW_TRANSCEIVER,
+]
 
 
 @pytest.fixture
 def task():
     task = Mock()
-    task.node.id = 3
     task.node.uuid = "node-uuid"
-    task.node.name = "f20-3-1"
     task.node.driver_info = {
         "nxos_address": "192.0.2.20",
         "nxos_username": "svc",
@@ -39,7 +87,6 @@ def task():
     }
     task.node.properties = {}
     task.node.extra = {}
-    task.ports = []
     return task
 
 
@@ -47,21 +94,30 @@ def task():
 def client(mocker):
     client = MagicMock()
     client.__enter__.return_value = client
-    client.show_many.return_value = [dict(VERSION), SHOW_INTERFACE, SHOW_VDC]
-    client.show_text.return_value = "feature lldp\n"
+    client.url = "https://192.0.2.20/ins"
+    client.show_many.return_value = list(OUTPUTS)
     mocker.patch.object(nxos_api, "NxosClient", return_value=client)
     mocker.patch.object(cisco_nxos_inspect.cisco_nxos_firmware, "record_versions")
     return client
 
 
-def _switch_reports(client, version=None, interface=None, vdc=None):
-    """Replace one or more of the batched command outputs."""
+def _switch_reports(client, **outputs):
+    """Replace the batched output of the named commands."""
+    names = ["version", "interface", "vdc", "resources", "inventory", "transceiver"]
     current = client.show_many.return_value
     client.show_many.return_value = [
-        current[0] if version is None else version,
-        current[1] if interface is None else interface,
-        current[2] if vdc is None else vdc,
+        outputs.get(name, current[n]) for n, name in enumerate(names)
     ]
+
+
+@pytest.fixture(autouse=True)
+def hooks(mocker):
+    return mocker.patch.object(cisco_nxos_inspect.inspect_utils, "run_inspection_hooks")
+
+
+@pytest.fixture(autouse=True)
+def rules(mocker):
+    return mocker.patch.object(cisco_nxos_inspect.engine, "apply_rules")
 
 
 @pytest.fixture(autouse=True)
@@ -71,15 +127,8 @@ def store(mocker):
     )
 
 
-@pytest.fixture
-def port_cls(mocker):
-    return mocker.patch.object(cisco_nxos_inspect.port, "Port")
-
-
-def _existing(name, address):
-    p = Mock(address=address)
-    p.name = name
-    return p
+def _inventory(store):
+    return store.call_args.args[1]
 
 
 def test_validate_requires_nxos_address(task):
@@ -88,76 +137,74 @@ def test_validate_requires_nxos_address(task):
         CiscoNxosInspect().validate(task)
 
 
-def test_inspect_creates_a_port_per_interface(task, client, port_cls):
+def test_inspect_reads_the_switch_in_one_request(task, client):
     assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
 
     nxos_api.NxosClient.assert_called_once_with(
-        "192.0.2.20", "svc", "example-pw", verify=False
+        "https://192.0.2.20/ins", "svc", "example-pw", verify=False
     )
-    client.show_many.assert_called_once_with(
-        ["show version", "show interface", "show vdc detail"]
-    )
-    client.show_text.assert_called_once_with("show running-config lldp")
+    client.show_many.assert_called_once_with(cisco_nxos_inspect.COMMANDS)
     client.__exit__.assert_called_once()
-    assert [c.kwargs for c in port_cls.call_args_list] == [
-        {
-            "node_id": 3,
-            "address": "00:de:fb:00:01:01",
-            "name": "f20-3-1:Ethernet1/1",
-            "pxe_enabled": False,
-        },
-        {
-            "node_id": 3,
-            "address": "00:de:fb:00:01:02",
-            "name": "f20-3-1:Ethernet1/2",
-            "pxe_enabled": False,
-        },
-    ]
-    assert port_cls.return_value.create.call_count == 2
-    # Make, model and serial go only in the inspection data.
-    assert task.node.properties == {"chassis_mac": "00:de:fb:00:00:00"}
+    # Everything goes in the inspection data, nothing on the node itself.
+    assert task.node.properties == {}
     assert task.node.extra == {}
     cisco_nxos_inspect.cisco_nxos_firmware.record_versions.assert_called_once_with(
         task, VERSION
     )
-    assert task.ports is None
     task.node.save.assert_called_once()
 
 
-def test_inspect_stores_inspection_data(task, client, port_cls, store):
-    client.show_text.return_value = "feature lldp\nlldp chassis-id switch\n"
+def test_inspect_creates_no_ports(task, client, mocker):
+    port = mocker.patch("ironic.objects.port.Port")
+    CiscoNxosInspect().inspect_hardware(task)
+    port.assert_not_called()
 
+
+def test_inspect_stores_inspection_data(task, client, store, rules, hooks):
     CiscoNxosInspect().inspect_hardware(task)
 
-    store.assert_called_once_with(
-        task.node,
-        {
-            "interfaces": [
-                {"name": "Ethernet1/1", "mac_address": "00:de:fb:00:01:01"},
-                {"name": "Ethernet1/2", "mac_address": "00:de:fb:00:01:02"},
-            ],
-            "system_vendor": {
-                "manufacturer": "Cisco Systems, Inc.",
-                "product_name": "Nexus9000 C93180YC-FX Chassis",
+    inventory = {
+        "interfaces": [
+            {
+                "name": "Ethernet1/1",
+                "mac_address": "00:de:fb:00:01:01",
+                "transceiver": {
+                    "type": "SFP-H25GB-CU3M",
+                    "vendor": "ExampleVendor",
+                    "part_number": "ON-0001",
+                    "revision": "A0",
+                    "serial_number": "XCVR0001",
+                },
+            },
+            {"name": "Ethernet1/2", "mac_address": "00:de:fb:00:01:02"},
+        ],
+        "system_vendor": {
+            "manufacturer": "Cisco Systems, Inc.",
+            "product_name": "C93180YC-FX",
+            "serial_number": "FDO00000001",
+        },
+        "cpu": {"model_name": "Intel(R) Xeon(R) CPU D-1526 @ 1.80GHz", "count": 8},
+        "memory": {"total": 16703582208, "physical_mb": 15929},
+        "chassis_mac": "00:de:fb:00:00:00",
+        "components": [
+            {
+                "name": "Chassis",
+                "description": "Nexus9000 C93180YC-FX Chassis",
+                "product_id": "N9K-C93180YC-FX",
+                "version_id": "V06",
                 "serial_number": "FDO00000001",
             },
-        },
-        {
-            "nxos_version": "10.3(4a)",
-            "chassis_mac": "00:de:fb:00:00:00",
-            "lldp_chassis_id": "switch",
-        },
-        task.context,
-    )
-
-
-def test_unreadable_lldp_setting_does_not_fail_inspection(
-    task, client, port_cls, store
-):
-    client.show_text.side_effect = nxos_api.NxosApiError("HTTP 500: not JSON")
-
-    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert store.call_args.args[2]["lldp_chassis_id"] is None
+            {
+                "name": "Fan 1",
+                "description": "Nexus9000 C93180YC-FX Chassis Fan Module",
+                "product_id": "NXA-FAN-30CFM-B",
+                "version_id": "V01",
+            },
+        ],
+    }
+    hooks.assert_called_once_with(task, inventory, {}, [], None)
+    store.assert_called_once_with(task.node, inventory, {}, task.context)
+    rules.assert_called_once_with(task, inventory, {}, "main")
 
 
 @pytest.mark.parametrize(
@@ -169,22 +216,32 @@ def test_unreadable_lldp_setting_does_not_fail_inspection(
     ],
     ids=["not-reported", "unsupported", "no-mac-field"],
 )
-def test_missing_chassis_mac_does_not_fail_inspection(task, client, port_cls, vdc):
+def test_missing_chassis_mac_does_not_fail_inspection(task, client, store, vdc):
     _switch_reports(client, vdc=vdc)
 
     assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert "chassis_mac" not in task.node.properties
-    assert port_cls.return_value.create.call_count == 2
+    assert "chassis_mac" not in _inventory(store)
 
 
-def test_unreachable_switch_for_lldp_setting_fails_inspection(task, client, port_cls):
-    client.show_text.side_effect = requests.ConnectionError("unreachable")
+@pytest.mark.parametrize("output", [{}, nxos_api.NxosApiError("% Invalid command")])
+def test_missing_details_do_not_fail_inspection(task, client, store, output):
+    _switch_reports(client, resources=output, inventory=output, transceiver=output)
 
-    with pytest.raises(exception.HardwareInspectionFailure):
-        CiscoNxosInspect().inspect_hardware(task)
+    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
+    inventory = _inventory(store)
+    assert "components" not in inventory
+    assert inventory["cpu"] == {"model_name": "Intel(R) Xeon(R) CPU D-1526 @ 1.80GHz"}
+    assert all("transceiver" not in i for i in inventory["interfaces"])
 
 
-def test_no_firmware_version_does_not_fail_inspection(task, client, port_cls):
+def test_interfaces_are_always_in_the_inventory(task, client, store):
+    _switch_reports(client, interface={})
+
+    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
+    assert _inventory(store)["interfaces"] == []
+
+
+def test_no_firmware_version_does_not_fail_inspection(task, client):
     record = cisco_nxos_inspect.cisco_nxos_firmware.record_versions
     record.side_effect = exception.UnsupportedDriverExtension(
         driver="cisco_nxos", extension="firmware components"
@@ -194,76 +251,28 @@ def test_no_firmware_version_does_not_fail_inspection(task, client, port_cls):
     task.node.save.assert_called_once()
 
 
-def test_existing_port_gets_its_mac_corrected(task, client, port_cls):
-    stale = _existing("f20-3-1:Ethernet1/1", "00:DE:FB:00:00:00")
-    same = _existing("f20-3-1:Ethernet1/2", "00:DE:FB:00:01:02")
-    task.ports = [stale, same]
-
-    CiscoNxosInspect().inspect_hardware(task)
-
-    assert stale.address == "00:de:fb:00:01:01"
-    stale.save.assert_called_once()
-    same.save.assert_not_called()
-    port_cls.assert_not_called()
-
-
-def test_port_with_the_mac_under_another_name_is_left_alone(task, client, port_cls):
-    other = _existing("f20-3-1:uplink", "00:de:fb:00:01:01")
-    task.ports = [other]
-
-    CiscoNxosInspect().inspect_hardware(task)
-
-    other.save.assert_not_called()
-    assert [c.kwargs["name"] for c in port_cls.call_args_list] == [
-        "f20-3-1:Ethernet1/2"
-    ]
-
-
-def test_ports_are_never_deleted(task, client, port_cls):
-    gone = _existing("f20-3-1:Ethernet1/48", "00:de:fb:00:01:48")
-    task.ports = [gone]
-
-    CiscoNxosInspect().inspect_hardware(task)
-
-    gone.destroy.assert_not_called()
-
-
-def test_mac_on_another_node_skips_that_port(task, client, port_cls):
-    port_cls.return_value.create.side_effect = [
-        exception.MACAlreadyExists(mac="00:de:fb:00:01:01"),
-        None,
-    ]
-
-    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert port_cls.return_value.create.call_count == 2
-
-
-def test_unnamed_node_uses_uuid_in_port_names(task, client, port_cls):
-    task.node.name = None
-    CiscoNxosInspect().inspect_hardware(task)
-    assert port_cls.call_args_list[0].kwargs["name"] == "node-uuid:Ethernet1/1"
-
-
 @pytest.mark.parametrize(
     "error",
     [nxos_api.NxosApiError("rejected"), requests.ConnectionError("unreachable")],
 )
-def test_inspect_failure(task, client, port_cls, error):
+def test_inspect_failure(task, client, store, error):
     client.show_many.side_effect = error
 
-    with pytest.raises(exception.HardwareInspectionFailure, match=r"192\.0\.2\.20"):
+    with pytest.raises(
+        exception.HardwareInspectionFailure, match=r"https://192\.0\.2\.20/ins: "
+    ):
         CiscoNxosInspect().inspect_hardware(task)
-    port_cls.assert_not_called()
+    store.assert_not_called()
     task.node.save.assert_not_called()
 
 
 @pytest.mark.parametrize("failed", ["version", "interface"])
-def test_failed_required_command_fails_inspection(task, client, port_cls, failed):
+def test_failed_required_command_fails_inspection(task, client, store, failed):
     _switch_reports(client, **{failed: nxos_api.NxosApiError(f"{failed} failed")})
 
     with pytest.raises(exception.HardwareInspectionFailure, match=f"{failed} failed"):
         CiscoNxosInspect().inspect_hardware(task)
-    port_cls.assert_not_called()
+    store.assert_not_called()
 
 
 def test_system_vendor_uses_the_reported_manufacturer():
@@ -271,85 +280,82 @@ def test_system_vendor_uses_the_reported_manufacturer():
         {**VERSION, "manufacturer": "Cisco Systems Inc"}
     ) == {
         "manufacturer": "Cisco Systems Inc",
-        "product_name": "Nexus9000 C93180YC-FX Chassis",
+        "product_name": "C93180YC-FX",
         "serial_number": "FDO00000001",
     }
 
 
-def test_system_vendor_leaves_out_what_is_not_reported(task, client, port_cls, store):
-    _switch_reports(client, version={"nxos_ver_str": "10.3(4a)"})
+def test_inventory_leaves_out_what_is_not_reported(task, client, store):
+    _switch_reports(client, version={"nxos_ver_str": "10.3(4a)"}, resources={})
 
     CiscoNxosInspect().inspect_hardware(task)
 
-    inventory = store.call_args.args[1]
+    inventory = _inventory(store)
     assert inventory["system_vendor"] == {"manufacturer": "Cisco Systems, Inc."}
+    assert "cpu" not in inventory
+    assert "memory" not in inventory
 
 
-def test_port_without_an_address_gets_one(task, client, port_cls):
-    blank = _existing("f20-3-1:Ethernet1/1", None)
-    task.ports = [blank]
-
-    CiscoNxosInspect().inspect_hardware(task)
-
-    assert blank.address == "00:de:fb:00:01:01"
-    blank.save.assert_called_once()
-
-
-def test_swapped_macs_are_not_corrected(task, client, port_cls):
-    # Each MAC the switch reports is still held by the other port, so either
-    # save would violate MAC uniqueness; both are left for an operator.
-    one = _existing("f20-3-1:Ethernet1/1", "00:de:fb:00:01:02")
-    two = _existing("f20-3-1:Ethernet1/2", "00:de:fb:00:01:01")
-    task.ports = [one, two]
-
-    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-
-    assert one.address == "00:de:fb:00:01:02"
-    assert two.address == "00:de:fb:00:01:01"
-    one.save.assert_not_called()
-    two.save.assert_not_called()
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ({"memory": 1024, "mem_type": "kB"}, {"total": 1048576, "physical_mb": 1}),
+        ({"memory": 1024, "mem_type": " KB "}, {"total": 1048576, "physical_mb": 1}),
+        ({"memory": 1024, "mem_type": "MB"}, {}),
+        ({"memory": 1024}, {}),
+        ({"memory": "1024", "mem_type": "kB"}, {"total": 1048576, "physical_mb": 1}),
+        ({"memory": " 1024 ", "mem_type": "kB"}, {"total": 1048576, "physical_mb": 1}),
+        ({"memory": "16 GB", "mem_type": "kB"}, {}),
+        ({"memory": True, "mem_type": "kB"}, {}),
+        ({"memory": 1024.0, "mem_type": "kB"}, {}),
+        ({"memory": 0, "mem_type": "kB"}, {}),
+        ({}, {}),
+    ],
+)
+def test_memory(version, expected):
+    assert cisco_nxos_inspect.memory(version) == expected
 
 
-def test_correction_to_a_mac_on_another_node_is_rolled_back(task, client, port_cls):
-    stale = _existing("f20-3-1:Ethernet1/1", "00:de:fb:00:00:99")
-    stale.save.side_effect = exception.MACAlreadyExists(mac="00:de:fb:00:01:01")
-    task.ports = [stale]
-
-    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert stale.address == "00:de:fb:00:00:99"
-
-
-def test_corrected_mac_is_seen_by_later_interfaces(task, client, port_cls):
-    # Ethernet1/1 moves from M0 to M1; Ethernet1/2 then reports M0, which is
-    # free again, so it gets a port; a third interface reporting M1 does not.
-    _switch_reports(
-        client,
-        interface={
-            "TABLE_interface": {
-                "ROW_interface": [
-                    {"interface": "Ethernet1/1", "eth_bia_addr": "00de.fb00.0101"},
-                    {"interface": "Ethernet1/2", "eth_bia_addr": "00de.fb00.0100"},
-                    {"interface": "Ethernet1/3", "eth_bia_addr": "00de.fb00.0101"},
-                ]
-            }
-        },
+def test_no_inspection_hooks_by_default(mocker):
+    validate = mocker.patch.object(
+        cisco_nxos_inspect.inspect_utils, "validate_inspection_hooks"
     )
-    moved = _existing("f20-3-1:Ethernet1/1", "00:de:fb:00:01:00")
-    task.ports = [moved]
-
-    CiscoNxosInspect().inspect_hardware(task)
-
-    assert moved.address == "00:de:fb:00:01:01"
-    assert [c.kwargs["name"] for c in port_cls.call_args_list] == [
-        "f20-3-1:Ethernet1/2"
-    ]
+    assert CiscoNxosInspect().hooks is validate.return_value
+    validate.assert_called_once_with("cisco_nxos", [])
 
 
-def test_name_taken_by_another_node_skips_that_port(task, client, port_cls):
-    port_cls.return_value.create.side_effect = [
-        exception.PortDuplicateName(name="f20-3-1:Ethernet1/1"),
-        None,
-    ]
+def test_configured_inspection_hooks_are_loaded(mocker):
+    conf = cisco_nxos_inspect.CONF
+    conf.set_override("inspection_hooks", " first, ,second ", group="cisco_nxos")
+    validate = mocker.patch.object(
+        cisco_nxos_inspect.inspect_utils, "validate_inspection_hooks"
+    )
+    try:
+        CiscoNxosInspect()
+    finally:
+        conf.clear_override("inspection_hooks", group="cisco_nxos")
+    validate.assert_called_once_with("cisco_nxos", ["first", "second"])
 
-    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert port_cls.return_value.create.call_count == 2
+
+@pytest.mark.parametrize(
+    ("chassis_id", "expected"),
+    [
+        ("cisco Nexus9000 C93180YC-FX3 Chassis", "C93180YC-FX3"),
+        ("Nexus9000 C9336C-FX2 Chassis", "C9336C-FX2"),
+        ("cisco Nexus 3000 C3172PQ chassis", "C3172PQ"),
+        ("Nexus 5548 Chassis", "Nexus 5548"),
+        ('cisco Nexus 3064 Chassis ("48x10GE Supervisor")', "Nexus 3064"),
+        ('cisco Nexus3000 C3064PQ Chassis ("48x10GE Supervisor")', "C3064PQ"),
+        ("cisco Nexus7000 C7009 (9 Slot) Chassis", "C7009 (9 Slot)"),
+        ("  cisco Nexus9000 C93180YC-FX3 Chassis  ", "C93180YC-FX3"),
+        ("C93180YC-FX Chassis", "C93180YC-FX"),
+        ("C93180YC-FX", "C93180YC-FX"),
+        ("cisco Nexus9000", "Nexus9000"),
+        ("  Chassis ", "Chassis"),
+        ("   ", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_product_name_is_the_bare_model(chassis_id, expected):
+    assert cisco_nxos_inspect.product_name(chassis_id) == expected

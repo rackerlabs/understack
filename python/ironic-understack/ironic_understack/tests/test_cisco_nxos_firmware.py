@@ -35,6 +35,7 @@ def task():
 def client(mocker):
     client = MagicMock()
     client.__enter__.return_value = client
+    client.url = "https://192.0.2.20/ins"
     client.show_version.return_value = dict(VERSION)
     mocker.patch.object(nxos_api, "NxosClient", return_value=client)
     return client
@@ -62,8 +63,7 @@ def test_steps_are_registered():
 
 
 def test_components_from_show_version():
-    # bios_ver_str is in the output but is not recorded.
-    (nxos,) = cisco_nxos_firmware.components_from_show_version(VERSION)
+    nxos, bios = cisco_nxos_firmware.components_from_show_version(VERSION)
     assert nxos == {
         "component": "nxos",
         "current_version": "10.3(4a)",
@@ -71,6 +71,21 @@ def test_components_from_show_version():
         "model": None,
         "serial_number": None,
     }
+    assert bios == {**nxos, "component": "bios", "current_version": "07.69"}
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ({"nxos_ver_str": "10.3(4a)"}, ["nxos"]),
+        ({"bios_ver_str": "07.69"}, ["bios"]),
+        ({"nxos_ver_str": "10.3(4a)", "bios_ver_str": "  "}, ["nxos"]),
+        ({"bios_ver_str": 7}, []),
+    ],
+)
+def test_components_are_each_only_recorded_if_reported(version, expected):
+    found = cisco_nxos_firmware.components_from_show_version(version)
+    assert [c["component"] for c in found] == expected
 
 
 def test_older_releases_report_the_system_version():
@@ -95,11 +110,12 @@ def test_cache_creates_components(task, client, sync):
 
     client.__exit__.assert_called_once()
     nxos_api.NxosClient.assert_called_once_with(
-        "192.0.2.20", "svc", "example-pw", verify=False
+        "https://192.0.2.20/ins", "svc", "example-pw", verify=False
     )
     created = [c.kwargs for c in objects.FirmwareComponent.call_args_list]
     assert [(c["component"], c["current_version"]) for c in created] == [
         ("nxos", "10.3(4a)"),
+        ("bios", "07.69"),
     ]
 
 
@@ -129,6 +145,6 @@ def test_nothing_reported_is_unsupported(task, client, sync):
 )
 def test_cache_failure(task, client, sync, error):
     client.show_version.side_effect = error
-    with pytest.raises(exception.IronicException, match=r"192\.0\.2\.20"):
+    with pytest.raises(exception.IronicException, match=r"https://192\.0\.2\.20/ins: "):
         CiscoNxosFirmware().cache_firmware_components(task)
     sync.assert_not_called()
