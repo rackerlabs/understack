@@ -251,7 +251,7 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
     def _check_subports_segmentation_id(
         self, subports: list[SubPort], trunk_id: str, parent_port: Port
     ) -> None:
-        """Validate tenant tags and reject a parent native VLAN collision.
+        """Reject a subport tag that equals the parent's native VLAN.
 
         A switchport cannot have a mapped VLAN ID equal to the native VLAN ID.
         Resolve the native VLAN from the parent port's network and physical
