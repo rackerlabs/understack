@@ -554,8 +554,9 @@ default physnet `understack_fabric_vlan` (3000:3010).
 
 ### SVLAN-09 — trunk subport tagged with its network's fabric_vlan
 - given: a bound trunk parent and a subport on a fabric_vlan network
-- then: the `fabric_vlan` tag skips `allowed_tenant_vlan_id_ranges()` and the
-  subport segment carries it; any other tag in the fabric range is rejected
+- then: the `fabric_vlan` tag is accepted even outside
+  `default_tenant_vlan_id_range` and the subport segment carries it; any other
+  tag in the tenant range is accepted unless it equals the parent's native VLAN
 
 ## Current limitations and follow-up
 

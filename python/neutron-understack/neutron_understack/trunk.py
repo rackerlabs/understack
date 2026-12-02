@@ -223,6 +223,10 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
 
         The network-node trunk is exempt because its segmentation IDs are
         internally-allocated fabric VLANs, not tenant-selected mapped VLANs.
+
+        A subport tagged with its own network's fabric_vlan is also exempt:
+        that network's segment uses the same VLAN, so the tag maps to itself,
+        and the fabric range need not lie inside the tenant range.
         """
         if trunk_id == utils.fetch_network_node_trunk_id():
             return
@@ -230,13 +234,19 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
         minimum, maximum = cfg.CONF.ml2_understack.default_tenant_vlan_id_range
         for subport in subports:
             seg_id = int(subport["segmentation_id"])
-            if not minimum <= seg_id <= maximum:
-                raise SubportSegmentationIDRangeError(
-                    seg_id=seg_id,
-                    subport_id=subport["port_id"],
-                    minimum=minimum,
-                    maximum=maximum,
-                )
+            if minimum <= seg_id <= maximum:
+                continue
+            if utils.fabric_vlan_enabled() and utils.is_network_fabric_vlan(
+                utils.fetch_subport_network_id(subport_id=subport["port_id"]),
+                seg_id,
+            ):
+                continue
+            raise SubportSegmentationIDRangeError(
+                seg_id=seg_id,
+                subport_id=subport["port_id"],
+                minimum=minimum,
+                maximum=maximum,
+            )
 
     def _check_subports_segmentation_id(
         self, subports: list[SubPort], trunk_id: str, parent_port: Port

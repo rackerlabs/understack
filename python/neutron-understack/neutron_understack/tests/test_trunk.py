@@ -714,6 +714,57 @@ class TestAssertSegmentationIdInRange:
             )
 
 
+@pytest.mark.usefixtures("oslo_config")
+class TestAssertSegmentationIdInRangeFabricVlan:
+    """A subport tagged with its own network's fabric_vlan skips the range check.
+
+    The Palo Alto wiring tags router subports with the network's fabric_vlan,
+    so it must be accepted even if the fabric range lies outside
+    default_tenant_vlan_id_range.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _fabric_network(self, mocker, oslo_config):
+        oslo_config.config(
+            default_tenant_vlan_id_range=[2, 1500], group="ml2_understack"
+        )
+        mocker.patch(
+            "neutron_understack.utils.fetch_network_node_trunk_id",
+            return_value="different-trunk-id",
+        )
+        mocker.patch("neutron_understack.utils.fabric_vlan_enabled", return_value=True)
+        mocker.patch(
+            "neutron_understack.utils.fetch_subport_network_id",
+            return_value="net-1",
+        )
+        mocker.patch("neutron_understack.utils.network_fabric_vlan", return_value=3005)
+
+    def test_network_fabric_vlan_is_accepted(
+        self, understack_trunk_driver, trunk_id, subport
+    ):
+        subport.segmentation_id = 3005
+        understack_trunk_driver._assert_segmentation_id_in_range([subport], trunk_id)
+
+    def test_other_vlan_outside_allowed_range_is_rejected(
+        self, understack_trunk_driver, trunk_id, subport
+    ):
+        subport.segmentation_id = 3006
+        with pytest.raises(SubportSegmentationIDRangeError):
+            understack_trunk_driver._assert_segmentation_id_in_range(
+                [subport], trunk_id
+            )
+
+    def test_fabric_vlan_ignored_when_extension_disabled(
+        self, mocker, understack_trunk_driver, trunk_id, subport
+    ):
+        mocker.patch("neutron_understack.utils.fabric_vlan_enabled", return_value=False)
+        subport.segmentation_id = 3005
+        with pytest.raises(SubportSegmentationIDRangeError):
+            understack_trunk_driver._assert_segmentation_id_in_range(
+                [subport], trunk_id
+            )
+
+
 class TestCheckSubportsSegmentationId:
     def test_when_trunk_id_is_network_node_trunk_id(
         self,
@@ -844,7 +895,6 @@ class TestCheckSubportsSegmentationId:
         find_segment.assert_called_once_with(
             network_id=str(network_id), physnet="physnet"
         )
-
 
 
 @pytest.mark.parametrize("binding_profile", [{"physical_network": None}], indirect=True)
