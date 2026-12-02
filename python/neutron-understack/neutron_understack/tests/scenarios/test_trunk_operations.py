@@ -21,7 +21,7 @@ from neutron_understack import trunk as trunk_driver
 from neutron_understack.tests.scenarios.base import DEFAULT_PHYSNET
 from neutron_understack.tests.scenarios.base import UnderstackMl2TrunkScenarioBase
 
-# Any VLAN in the default tenant range [1, 3799]; no NetworkSegmentRange rows
+# Any VLAN in the default tenant range [2, 3799]; no NetworkSegmentRange rows
 # exist in the harness, so the whole range is allowed for subports.
 SUBPORT_VLAN = 1500
 
@@ -555,7 +555,7 @@ class TestTrunkOperations(UnderstackMl2TrunkScenarioBase):
         trunk_id = self._make_trunk(parent_id)
         with pytest.raises(cb_exc.CallbackFailure) as exc_info:
             self._add_subport(trunk_id, subport_id, seg_id=4000)
-        assert "outside the configured tenant trunk VLAN range 2-3871" in str(
+        assert "outside the configured tenant trunk VLAN range 2-3799" in str(
             exc_info.value
         )
         assert not ml2_db.get_binding_level_objs(self.context, subport_id, "host-a")
