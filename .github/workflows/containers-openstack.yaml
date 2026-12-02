@@ -45,7 +45,6 @@ jobs:
     with:
       container_name: ${{ matrix.project }}
       dockerfile_path: containers/${{ matrix.project }}/Dockerfile
-      build_args: OPENSTACK_VERSION=2026.1
       latest_name: "2026.1"
 
   openstack-2026-2:
@@ -61,7 +60,6 @@ jobs:
     with:
       container_name: ${{ matrix.project }}
       dockerfile_path: containers/${{ matrix.project }}/Dockerfile
-      build_args: OPENSTACK_VERSION=2026.2
       latest_name: "2026.2"
 
   # Required status check, enforced only in the merge queue where this

@@ -1,17 +1,14 @@
 # syntax=docker/dockerfile:1
 
-ARG OPENSTACK_VERSION="required_argument"
-FROM quay.io/airshipit/keystone:${OPENSTACK_VERSION}-ubuntu_noble AS build
+FROM quay.io/airshipit/keystone:2026.1-ubuntu_noble@sha256:8ff4e3c3e222fa62ef0dba36a62877d965927f4426321ef80023f497e7b7734c AS build
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /bin/
 
 # renovate: name=openstack/keystone repo=https://github.com/rackerlabs/keystone.git branch=understack/2026.1
 ARG KEYSTONE_GIT_REF=f01950b7caf547970e961c076b74f6157b7bad84
 ADD --keep-git-dir=true https://github.com/rackerlabs/keystone.git#${KEYSTONE_GIT_REF} /src/keystone
 RUN git -C /src/keystone fetch --unshallow --tags
 
-ARG OPENSTACK_VERSION="required_argument"
-ADD https://releases.openstack.org/constraints/upper/${OPENSTACK_VERSION} /upper-constraints.txt
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install \
@@ -19,8 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       --constraint /upper-constraints.txt \
         /src/keystone
 
-ARG OPENSTACK_VERSION="required_argument"
-FROM quay.io/airshipit/keystone:${OPENSTACK_VERSION}-ubuntu_noble AS final
+FROM quay.io/airshipit/keystone:2026.1-ubuntu_noble@sha256:8ff4e3c3e222fa62ef0dba36a62877d965927f4426321ef80023f497e7b7734c AS final
 
 # renovate: datasource=github-releases depName=OpenIDC/mod_auth_openidc
 ARG MOD_AUTH_OPENIDC_VERSION=2.4.16.11

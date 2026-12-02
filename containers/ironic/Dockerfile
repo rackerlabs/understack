@@ -1,9 +1,8 @@
 # syntax=docker/dockerfile:1
 
-ARG OPENSTACK_VERSION="required_argument"
-FROM quay.io/airshipit/venv_builder:${OPENSTACK_VERSION}-ubuntu_resolute AS build
+FROM quay.io/airshipit/venv_builder:2026.2-ubuntu_resolute@sha256:7c84ca6c047264d41c62e7893c3b7b80e96df3e301f50c303fc706b05a8f4c8a AS build
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /bin/
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -23,7 +22,6 @@ RUN git -C /src/sushy fetch --unshallow --tags && \
 
 COPY python/ironic-understack /src/understack/ironic-understack
 
-ARG OPENSTACK_VERSION="required_argument"
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install \
       --upgrade \
@@ -32,38 +30,33 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         /src/sushy \
         /src/understack/ironic-understack
 
-# download and unpack novnc
+# download and unpack novnc; bump NOVNC_SHA256 with NOVNC_VERSION
+# renovate: datasource=github-tags depName=novnc/noVNC extractVersion=^v(?<version>.*)$
 ARG NOVNC_VERSION=1.6.0
+ARG NOVNC_SHA256=5066103959ef4e9b10f37e5a148627360dd8414e4cf8a7db92bdbd022e728aaa
+ADD --checksum=sha256:${NOVNC_SHA256} https://github.com/novnc/noVNC/archive/refs/tags/v${NOVNC_VERSION}.tar.gz /tmp/novnc.tar.gz
 RUN \
-   export URL=https://github.com/novnc/noVNC/archive/refs/tags/v${NOVNC_VERSION}.tar.gz && \
-   export DEST_FILE=novnc-${NOVNC_VERSION}.tar.gz && \
    export PFX=noVNC-${NOVNC_VERSION} && \
    rm -rf /usr/share/novnc/ && \
    mkdir -p /usr/share/novnc/ && \
-   wget -q -O "$DEST_FILE" "$URL" && \
-   tar -C /usr/share/novnc/ --strip-components=1 -zxvf "${DEST_FILE}" "$PFX/app" "$PFX/core" "$PFX/vendor" "$PFX/vnc.html"
+   tar -C /usr/share/novnc/ --strip-components=1 -zxvf /tmp/novnc.tar.gz "$PFX/app" "$PFX/core" "$PFX/vendor" "$PFX/vnc.html"
 COPY containers/ironic/ironic-console-pod.yaml.template /var/lib/openstack/lib/python3.14/site-packages/ironic/console/container/
 
 # renovate: datasource=docker depName=ghcr.io/rackerlabs/understack/ironic-ipxe versioning=semver
 FROM ghcr.io/rackerlabs/understack/ironic-ipxe:1.0.0 AS ipxe
 
-FROM quay.io/airshipit/ironic:${OPENSTACK_VERSION}-ubuntu_resolute AS final
+FROM quay.io/airshipit/ironic:2026.2-ubuntu_resolute@sha256:a50b1a0b047a2802d1ccd51f1c720db5ff3069e642260984d77ef2f974a97f18 AS final
 
 ENV PATH="/var/lib/openstack/bin:$PATH"
-
-RUN <<EOF bash -xe
-wget -qO- https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.35/deb/ /' > /etc/apt/sources.list.d/kubernetes.list
-chmod 644 /etc/apt/sources.list.d/kubernetes.list
-EOF
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         genisoimage \
         isolinux \
-        kubectl \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# the kubernetes console container provider runs kubectl
+COPY --from=registry.k8s.io/kubectl:v1.35.9@sha256:436cbaa8a019152063d638f412cf9d73ec29e56061529d28cbc231c6ab1b37a4 /bin/kubectl /usr/local/bin/kubectl
 
 COPY --from=build --link /var/lib/openstack /var/lib/openstack
 COPY --from=build /usr/share/novnc /usr/share/novnc
