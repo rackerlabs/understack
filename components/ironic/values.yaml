@@ -73,14 +73,6 @@ conf:
     # default: "((role:reader and system_scope:all) or (role:service and system_scope:all) or rule:service_role) or (role:service and system_scope:all) or (role:reader and project_id:%(node.owner)s) or (role:service and project_id:%(node.owner)s)"
     "baremetal:node:inventory:get": "((role:reader and system_scope:all) or (role:service and system_scope:all) or rule:service_role) or (role:service and system_scope:all) or (role:reader and project_id:%(node.owner)s) or (role:service and project_id:%(node.owner)s) or (role:reader and project_id:%(node.lessee)s)"
 
-    # Allow the Argo workflow to set cleaning steps using its current
-    # project-scoped credentials. Unlike upstream this allows an admin in any
-    # project, but it drops the upstream grants to system/owner members,
-    # lessee admins/managers and the service role. Remove this override once
-    # workflows use a system-scoped user.
-    # default: "((role:member and system_scope:all) or rule:service_role) or (role:service and system_scope:all) or (role:member and project_id:%(node.owner)s) or (role:admin and project_id:%(node.lessee)s) or (role:manager and project_id:%(node.lessee)s) or (role:service and project_id:%(node.owner)s)"
-    "baremetal:node:set_provision_state:clean_steps": "role:admin"
-
     # Allow the Argo workflow to disable cleaning using its current
     # project-scoped credentials, which otherwise receive HTTP 403.
     # This also permits project admins to disable cleaning.
