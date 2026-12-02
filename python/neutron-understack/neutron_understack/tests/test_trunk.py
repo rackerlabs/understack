@@ -683,7 +683,7 @@ class TestAssertSegmentationIdInRange:
 
         assert result is None
 
-    @pytest.mark.parametrize("segmentation_id", [2, 3871])
+    @pytest.mark.parametrize("segmentation_id", [2, 3799])
     def test_when_segmentation_id_is_on_configured_range_boundary(
         self,
         mocker,
@@ -704,7 +704,7 @@ class TestAssertSegmentationIdInRange:
 
         assert result is None
 
-    @pytest.mark.parametrize("segmentation_id", [1, 3872, 4094])
+    @pytest.mark.parametrize("segmentation_id", [1, 3800, 4094])
     def test_when_segmentation_id_is_outside_configured_range(
         self,
         mocker,
