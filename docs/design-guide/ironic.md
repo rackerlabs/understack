@@ -73,12 +73,17 @@ configuration. The no-op interfaces remain available as fallbacks.
   create baremetal ports; that is left to an inspection hook working from the
   inventory's interfaces. `inspection_hooks` is a comma-separated list like
   `[redfish] inspection_hooks`, but empty by default, since the standard
-  hooks expect a server's inventory. Everything is read in one NX-API request.
+  hooks expect a server's inventory. Everything but the SSH host keys is
+  read in one NX-API request; `show ssh key` is read in a second, as text.
   Only `show version` and `show interface` are required; a switch that can't
   report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so
-  `openstack baremetal node inventory save` returns it. There is no plugin
-  data. The inventory uses the standard keys where they fit. `interfaces` is
+  `openstack baremetal node inventory save` returns it. The plugin data has
+  `ssh_host_keys` from `show ssh key`, if the switch reported any, keyed by
+  algorithm (`rsa`, `ecdsa`): each has `public_key` in OpenSSH format,
+  `fingerprint` (`SHA256:...`, computed from the key as `ssh-keygen -l`
+  does) and, when reported, `bits` and `generated`. The inventory uses the
+  standard keys where they fit. `interfaces` is
   always present, even if empty; the others are each left out if not
   reported:
     - `interfaces`: each physical Ethernet interface's name and burned-in

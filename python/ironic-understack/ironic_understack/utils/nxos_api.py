@@ -3,6 +3,11 @@
 The switch needs ``feature nxapi``.
 """
 
+import base64
+import binascii
+import hashlib
+import re
+
 import requests
 from oslo_log import log
 
@@ -19,6 +24,13 @@ NXAPI_HINT = (
     "this port and in the VRF the conductor reaches (usually management), "
     "and no ACL drops the conductor"
 )
+
+
+# ``show ssh key`` prints each host key between lines of asterisks, as a
+# ``<algorithm> Keys generated:<date>`` header, the OpenSSH public key wrapped
+# over several lines, then ``bitcount:`` and ``fingerprint:``.
+SSH_KEY_SEPARATOR = re.compile(r"^\*+\s*$", re.MULTILINE)
+SSH_KEY_HEADER = re.compile(r"^(\w+)\s+Keys generated:\s*(.*?)\s*$", re.IGNORECASE)
 
 
 class NxosApiError(Exception):
@@ -183,6 +195,71 @@ def parse_cpu_count(body: dict) -> int | None:
     return len(rows(body, "TABLE_cpu_usage", "ROW_cpu_usage")) or None
 
 
+def parse_ssh_host_keys(text: str) -> dict[str, dict]:
+    """Return the SSH server host keys from ``show ssh key`` text output.
+
+    Keyed by NX-OS algorithm (``rsa``, ``ecdsa``, ``dsa``), each has
+    ``public_key`` (OpenSSH format, ``ssh-rsa AAAA...``), ``fingerprint``
+    (``SHA256:...``, computed from the key rather than taken from the
+    output, which older releases print in MD5) and, when reported, ``bits``
+    and ``generated``. A key whose text is not a valid OpenSSH key is
+    skipped, as are the ``could not retrieve <algorithm> key`` lines printed
+    for algorithms that have no key.
+    """
+    found = {}
+    for block in SSH_KEY_SEPARATOR.split(text):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        header = SSH_KEY_HEADER.match(lines[0]) if lines else None
+        if not header:
+            continue
+        key_lines, bits = [], None
+        for line in lines[1:]:
+            if line.lower().startswith("bitcount:"):
+                bits = _to_int(line.split(":", 1)[1])
+                break
+            key_lines.append(line)
+        public_key = _openssh_key(" ".join(key_lines))
+        if not public_key:
+            LOG.warning("Unusable %s key in show ssh key output", header[1])
+            continue
+        found[header[1].lower()] = _compact(
+            {
+                "public_key": public_key,
+                "fingerprint": _fingerprint(public_key),
+                "bits": bits,
+                "generated": header[2] or None,
+            }
+        )
+    return found
+
+
+def _openssh_key(text: str) -> str | None:
+    """Return ``<type> <base64>`` from an OpenSSH key wrapped over lines."""
+    key_type, _, rest = text.partition(" ")
+    blob = "".join(rest.split())
+    if not key_type or not blob:
+        return None
+    try:
+        base64.b64decode(blob, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return f"{key_type} {blob}"
+
+
+def _fingerprint(public_key: str) -> str:
+    """Return the key's OpenSSH SHA256 fingerprint, as ``ssh-keygen -l``."""
+    digest = hashlib.sha256(base64.b64decode(public_key.split()[1])).digest()
+    return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
+
+
+def _to_int(value: str) -> int | None:
+    """Return a reported number as an int, or None if it is not one."""
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
 def _batch_error(by_id: dict[str, dict], count: int) -> dict | None:
     """Return the error NX-API sent for a whole batch, or None.
 
@@ -331,6 +408,10 @@ class NxosClient:
             raise result
         text = result.get("msg") or result.get("body") or ""
         return text if isinstance(text, str) else ""
+
+    def show_ssh_host_keys(self) -> dict[str, dict]:
+        """Return the switch's SSH host keys, as :func:`parse_ssh_host_keys`."""
+        return parse_ssh_host_keys(self.show_text("show ssh key"))
 
     def configure(self, commands: list[str]) -> None:
         """Apply configuration commands, in order, in one request.
