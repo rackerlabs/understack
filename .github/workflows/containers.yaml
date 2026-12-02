@@ -67,3 +67,19 @@ jobs:
       context_path: ${{ matrix.container.context_path || '{{defaultContext}}' }}
       prebuild_script: ${{ matrix.container.prebuild_script }}
       prebuild_script_working_dir: ${{ matrix.container.prebuild_script_working_dir }}
+
+  # Required status check, enforced only in the merge queue where this
+  # workflow always runs. On pull requests required-checks-pr.yaml posts a
+  # passing check with the same name so the PR can enter the queue.
+  result:
+    name: containers-result
+    if: always() && github.event_name == 'merge_group'
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: fail if any build failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "${NEEDS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "${NEEDS}" | jq -e 'all(.[]; .result == "success")' > /dev/null

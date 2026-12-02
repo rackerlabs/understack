@@ -1,0 +1,25 @@
+name: Required checks (PR stubs)
+
+# The container build workflows are path filtered on pull requests, so they
+# can't be relied on to report a required status check there. Their real
+# result jobs run in the merge queue (merge_group), which builds everything.
+# These stubs report the same check names on every pull request so it can be
+# added to the queue; the queue run is what actually gates the merge.
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  openstack-containers-result:
+    name: openstack-containers-result
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "enforced in the merge queue by containers-openstack.yaml"
+
+  containers-result:
+    name: containers-result
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "enforced in the merge queue by containers.yaml"
