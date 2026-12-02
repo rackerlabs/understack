@@ -337,6 +337,33 @@ class UnderstackDriver(MechanismDriver):
                 self._bind_port_segment(context, segment)
                 return
 
+    def _undo_trunk_configuration(self, trunk_details: dict, host: str) -> None:
+        """Remove subport binding levels and unused segments for a failed bind.
+
+        configure_trunk() may have created level-0 bindings and dynamic
+        segments for some subports before failing on a later one.
+        """
+        try:
+            self.trunk_driver.clean_trunk(trunk_details, host)
+        except Exception:
+            LOG.exception(
+                "Failed to clean up subports of trunk %s on host %s after a "
+                "failed parent port binding",
+                trunk_details.get("trunk_id"),
+                host,
+            )
+
+    def _release_native_segment_if_unused(self, segment: dict) -> None:
+        try:
+            if not utils.ports_bound_to_segment(segment[api.ID]):
+                utils.release_dynamic_segment(segment[api.ID])
+        except Exception:
+            LOG.exception(
+                "Failed to release native VLAN segment %s after a failed "
+                "parent port binding",
+                segment[api.ID],
+            )
+
     def _bind_port_segment(self, context: PortContext, segment):
         network_id = context.current["network_id"]
         mac_address = context.current["mac_address"]
@@ -403,11 +430,13 @@ class UnderstackDriver(MechanismDriver):
                     native_vlan_id=dynamic_segment[api.SEGMENTATION_ID],
                 )
         except Exception:
-            # Don't leak the dynamic segment we just allocated
-            if freshly_allocated_segment and not utils.ports_bound_to_segment(
-                freshly_allocated_segment[api.ID]
-            ):
-                utils.release_dynamic_segment(freshly_allocated_segment[api.ID])
+            # Undo what this bind created, then re-raise the original error.
+            # Each cleanup step is guarded so a failure in it is logged and can
+            # never replace the exception that failed the binding.
+            if trunk_details:
+                self._undo_trunk_configuration(trunk_details, context.host)
+            if freshly_allocated_segment:
+                self._release_native_segment_if_unused(freshly_allocated_segment)
             raise
 
         LOG.debug("continue_binding for segment: %s", segment)

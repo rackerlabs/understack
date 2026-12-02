@@ -351,6 +351,16 @@ trunk subport.
   `undersync.sync` fires for that physnet; none of this existed before the
   bind because the subport add had no physnet to allocate on
 
+### TRUNK-PARENT-BIND-PARTIAL-01 — a parent bind failing mid-trunk undoes its subports
+- given: an unbound baremetal parent with a trunk and two subports added
+  before the parent has any host or physical network
+- when: the parent is vif-attached and allocating the second subport's segment
+  fails after the first subport is already configured
+- then: the parent is `binding_failed`; no subport keeps a binding row on the
+  host, the dynamic segments allocated during the bind (the parent's native
+  segment and the first subport's) are released, and `undersync.sync` does
+  not fire
+
 ### TRUNK-SEGID-NATIVE-01 — subport seg_id matching the native VLAN is rejected
 - given: a bound baremetal parent with a trunk
 - when: a subport is added with a segmentation_id equal to the VLAN segment of

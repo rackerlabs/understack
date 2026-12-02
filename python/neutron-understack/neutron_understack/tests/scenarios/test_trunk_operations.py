@@ -360,6 +360,46 @@ class TestTrunkOperations(UnderstackMl2TrunkScenarioBase):
         self._assert_subport_bound(trunk_id, subport_b, "host-a", seg_id=1600)
         self.undersync_mock.sync.assert_any_call(DEFAULT_PHYSNET)
 
+    @pytest.mark.scenario("TRUNK-PARENT-BIND-PARTIAL-01")
+    def test_parent_bind_failure_undoes_subports_already_configured(self):
+        """A subport failing mid-bind must not leave earlier subports wired."""
+        parent_net = self._make_network(self.fmt, "parent-net", True)["network"]["id"]
+        parent = self._unbound_baremetal_port(parent_net)
+        sub_net_ok = self._make_network(self.fmt, "sub-ok", True)["network"]["id"]
+        sub_net_bad = self._make_network(self.fmt, "sub-bad", True)["network"]["id"]
+        subport_ok = self._plain_port(sub_net_ok)
+        subport_bad = self._plain_port(sub_net_bad)
+        trunk_id = self._make_trunk(parent["id"])
+        self._add_subport(trunk_id, subport_ok, seg_id=1500)
+        self._add_subport(trunk_id, subport_bad, seg_id=1600)
+
+        real_allocate = trunk_driver.utils.allocate_dynamic_segment
+
+        def allocate(network_id, *args, **kwargs):
+            if network_id == sub_net_bad:
+                raise trunk_driver.exc.PortBindingError(
+                    port_id=subport_bad, host="host-a"
+                )
+            return real_allocate(network_id, *args, **kwargs)
+
+        self.undersync_mock.reset_mock()
+        with mock.patch(
+            "neutron_understack.utils.allocate_dynamic_segment", side_effect=allocate
+        ):
+            updated = self._vif_attach(parent["id"])
+
+        assert updated[portbindings.VIF_TYPE] == portbindings.VIF_TYPE_BINDING_FAILED
+        for port_id in (parent["id"], subport_ok, subport_bad):
+            assert not ml2_db.get_binding_level_objs(self.context, port_id, "host-a")
+        for net_id in (parent_net, sub_net_ok, sub_net_bad):
+            assert (
+                segments_db.get_dynamic_segment(
+                    self.context, net_id, physical_network=DEFAULT_PHYSNET
+                )
+                is None
+            )
+        self.undersync_mock.sync.assert_not_called()
+
     @pytest.mark.scenario("TRUNK-MULTI-01")
     def test_multiple_subports_add_syncs(self):
         parent_net = self._make_network(self.fmt, "parent-net", True)["network"]["id"]

@@ -376,6 +376,101 @@ class TestBindPort:
 
         release.assert_called_once_with(vlan_network_segment[api.ID])
 
+    def _fail_trunk_bind(self, mocker, port_context, driver, trunk_driver, segment):
+        port_context.current["trunk_details"] = {"trunk_id": "trunk-a"}
+        mocker.patch.object(
+            port_context, "allocate_dynamic_segment", return_value=segment
+        )
+        mocker.patch(f"{MECH_UTILS}.ports_bound_to_segment", return_value=[])
+        driver.trunk_driver = trunk_driver
+        mocker.patch.object(
+            trunk_driver,
+            "configure_trunk",
+            side_effect=trunk.SubportSegmentationIDError(
+                seg_id=segment[api.SEGMENTATION_ID],
+                subport_id="subport-a",
+                trunk_id="trunk-a",
+                physical_network=segment[api.PHYSICAL_NETWORK],
+            ),
+        )
+        port_context._prepare_to_bind(port_context.network.network_segments)
+        vxlan = next(
+            s
+            for s in port_context.network.network_segments
+            if s[api.NETWORK_TYPE] == "vxlan"
+        )
+        with pytest.raises(trunk.SubportSegmentationIDError):
+            driver._bind_port_segment(port_context, vxlan)
+
+    def test_cleans_subports_when_trunk_configuration_fails(
+        self,
+        mocker,
+        port_context,
+        understack_driver,
+        understack_trunk_driver,
+        vlan_network_segment,
+    ):
+        clean_trunk = mocker.patch.object(understack_trunk_driver, "clean_trunk")
+        mocker.patch(f"{MECH_UTILS}.release_dynamic_segment")
+
+        self._fail_trunk_bind(
+            mocker,
+            port_context,
+            understack_driver,
+            understack_trunk_driver,
+            vlan_network_segment,
+        )
+
+        clean_trunk.assert_called_once_with({"trunk_id": "trunk-a"}, port_context.host)
+
+    def test_original_error_survives_failing_subport_cleanup(
+        self,
+        mocker,
+        port_context,
+        understack_driver,
+        understack_trunk_driver,
+        vlan_network_segment,
+    ):
+        """A cleanup failure must not replace the error that failed the bind."""
+        mocker.patch.object(
+            understack_trunk_driver,
+            "clean_trunk",
+            side_effect=RuntimeError("db went away"),
+        )
+        release = mocker.patch(f"{MECH_UTILS}.release_dynamic_segment")
+
+        self._fail_trunk_bind(
+            mocker,
+            port_context,
+            understack_driver,
+            understack_trunk_driver,
+            vlan_network_segment,
+        )
+
+        release.assert_called_once_with(vlan_network_segment[api.ID])
+
+    def test_original_error_survives_failing_native_release(
+        self,
+        mocker,
+        port_context,
+        understack_driver,
+        understack_trunk_driver,
+        vlan_network_segment,
+    ):
+        mocker.patch.object(understack_trunk_driver, "clean_trunk")
+        mocker.patch(
+            f"{MECH_UTILS}.release_dynamic_segment",
+            side_effect=RuntimeError("db went away"),
+        )
+
+        self._fail_trunk_bind(
+            mocker,
+            port_context,
+            understack_driver,
+            understack_trunk_driver,
+            vlan_network_segment,
+        )
+
     def test_keeps_allocated_segment_when_other_ports_are_bound(
         self,
         mocker,
