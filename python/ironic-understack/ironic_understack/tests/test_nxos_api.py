@@ -412,3 +412,55 @@ def test_show_many_partial_answer_is_not_a_batch_error():
     results = client.show_many(["show version", "show interface"])
     assert results[0] == {"a": 1}
     assert str(results[1]) == "'show interface': no response"
+
+
+def test_show_text_uses_cli_ascii():
+    client, session = _client(
+        _response(json={"jsonrpc": "2.0", "result": {"msg": "text\n"}, "id": 1})
+    )
+
+    assert client.show_text("show ssh key") == "text\n"
+    (entry,) = session.post.call_args.kwargs["json"]
+    assert entry["method"] == "cli_ascii"
+    assert entry["params"] == {"cmd": "show ssh key", "version": 1}
+
+
+def test_show_text_refuses_non_show_commands():
+    client, session = _client(_response(json={}))
+    with pytest.raises(ValueError, match="only show commands"):
+        client.show_text("ssh key rsa 2048 force")
+    session.post.assert_not_called()
+
+
+def test_configure_sends_each_command_in_order():
+    client, session = _client(
+        _response(
+            json=[
+                {"jsonrpc": "2.0", "result": None, "id": 1},
+                {"jsonrpc": "2.0", "result": None, "id": 2},
+            ]
+        )
+    )
+
+    client.configure(["no feature ssh", "ssh key rsa 2048 force"])
+
+    payload = session.post.call_args.kwargs["json"]
+    assert [(e["id"], e["method"], e["params"]["cmd"]) for e in payload] == [
+        (1, "cli", "no feature ssh"),
+        (2, "cli", "ssh key rsa 2048 force"),
+    ]
+
+
+def test_configure_raises_the_rejected_command():
+    client, _ = _client(
+        _response(
+            status=500,
+            json={
+                "jsonrpc": "2.0",
+                "error": {"code": -32602, "data": {"msg": "% Invalid number"}},
+                "id": 1,
+            },
+        )
+    )
+    with pytest.raises(nxos_api.NxosApiError, match=r"ssh key rsa 9 force.*Invalid"):
+        client.configure(["ssh key rsa 9 force"])

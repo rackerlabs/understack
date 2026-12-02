@@ -1,4 +1,4 @@
-"""Minimal read-only client for Cisco NX-API (JSON-RPC over HTTPS).
+"""Minimal client for Cisco NX-API (JSON-RPC over HTTPS).
 
 The switch needs ``feature nxapi``.
 """
@@ -197,10 +197,11 @@ def _batch_error(by_id: dict[str, dict], count: int) -> dict | None:
 
 
 class NxosClient:
-    """Run ``show`` commands on a switch over NX-API.
+    """Run commands on a switch over NX-API.
 
-    Only read-only commands are allowed, so callers cannot change the switch.
-    Use it as a context manager so its HTTP session is closed.
+    The ``show`` methods only accept ``show`` commands, so they cannot change
+    the switch; :meth:`configure` is the only way to change it. Use the
+    client as a context manager so its HTTP session is closed.
 
     Anything the switch answered with, including an HTTP error page, is
     raised (or returned) as :class:`NxosApiError`; a
@@ -238,16 +239,23 @@ class NxosClient:
         self.session.close()
 
     def _run(self, commands: list[str], method: str) -> list[dict | NxosApiError]:
-        """Send ``show`` commands in one JSON-RPC batch.
+        """Send ``show`` commands in one JSON-RPC batch, as :meth:`_send`.
+
+        :raises ValueError: if any command is not a ``show`` command.
+        """
+        for command in commands:
+            if not command.startswith("show "):
+                raise ValueError(f"only show commands are allowed: {command!r}")
+        return self._send(commands, method)
+
+    def _send(self, commands: list[str], method: str) -> list[dict | NxosApiError]:
+        """Send commands in one JSON-RPC batch, whatever they are.
 
         :returns: each command's ``result``, or the :class:`NxosApiError` it
             failed with, in the order given.
         :raises NxosApiError: if the whole request was refused or unusable.
         :raises requests.RequestException: if the switch cannot be reached.
         """
-        for command in commands:
-            if not command.startswith("show "):
-                raise ValueError(f"only show commands are allowed: {command!r}")
         payload = [
             {
                 "jsonrpc": "2.0",
@@ -312,3 +320,27 @@ class NxosClient:
 
     def show_version(self) -> dict:
         return self.show("show version")
+
+    def show_text(self, command: str) -> str:
+        """Run one ``show`` command and return its plain-text output.
+
+        For commands with no structured (JSON) output.
+        """
+        (result,) = self._run([command], "cli_ascii")
+        if isinstance(result, NxosApiError):
+            raise result
+        text = result.get("msg") or result.get("body") or ""
+        return text if isinstance(text, str) else ""
+
+    def configure(self, commands: list[str]) -> None:
+        """Apply configuration commands, in order, in one request.
+
+        NX-API enters configuration mode before running them, so they are
+        given without ``configure terminal``, one command per entry.
+
+        :raises NxosApiError: the first command the switch rejected.
+        :raises requests.RequestException: if the switch cannot be reached.
+        """
+        for result in self._send(commands, "cli"):
+            if isinstance(result, NxosApiError):
+                raise result
