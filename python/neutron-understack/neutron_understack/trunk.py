@@ -257,15 +257,7 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
         Resolve the native VLAN from the parent port's network and physical
         network so that multi-segment networks are checked against the segment
         used on this particular switch.
-
-        The network-node trunk is exempt because its segmentation IDs are
-        internally allocated fabric VLANs, not tenant-selected mapped VLANs.
-        They are the same tags as the subports' network segments, so they also
-        cannot conflict with the parent through VLAN mapping.
         """
-        if trunk_id == utils.fetch_network_node_trunk_id():
-            return
-
         bindings = [i for i in parent_port.bindings if i.status == p_const.ACTIVE]
         if not bindings:
             return
@@ -295,11 +287,24 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
         physical_network: str,
         native_vlan_id: int,
     ) -> None:
-        """Enforce the trunk's native/tagged VLAN uniqueness invariant."""
+        """Enforce the trunk's native/tagged VLAN uniqueness invariant.
+
+        The network-node trunk is exempt because its segmentation IDs are
+        internally allocated fabric VLANs, not tenant-selected mapped VLANs.
+        They are the same tags as the subports' network segments, so they
+        cannot conflict with the parent through VLAN mapping.
+
+        The exemption is only consulted once a collision is found, because
+        fetch_network_node_trunk_id() can raise (no live OVN gateway agent,
+        Ironic unreachable, network-node trunk not yet created) and this runs
+        on every trunk parent bind.
+        """
         native_vlan_id = int(native_vlan_id)
         for subport in subports:
             seg_id = int(subport["segmentation_id"])
-            if seg_id == native_vlan_id:
+            if seg_id != native_vlan_id:
+                continue
+            if trunk_id != utils.fetch_network_node_trunk_id():
                 raise SubportSegmentationIDError(
                     seg_id=seg_id,
                     subport_id=subport["port_id"],
@@ -314,15 +319,14 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
         physical_network: str,
         native_vlan_id: int,
     ) -> None:
-        if trunk_details["trunk_id"] != utils.fetch_network_node_trunk_id():
-            self._check_native_vlan_conflict(
-                subports=trunk_details.get("sub_ports", []),
-                trunk_id=trunk_details["trunk_id"],
-                physical_network=physical_network,
-                native_vlan_id=native_vlan_id,
-            )
-
         subports = trunk_details.get("sub_ports", [])
+        self._check_native_vlan_conflict(
+            subports=subports,
+            trunk_id=trunk_details["trunk_id"],
+            physical_network=physical_network,
+            native_vlan_id=native_vlan_id,
+        )
+
         parent_port_obj = utils.fetch_port_object(port_id)
         self._add_subports_networks_to_parent_port_switchport(
             parent_port=parent_port_obj, subports=subports

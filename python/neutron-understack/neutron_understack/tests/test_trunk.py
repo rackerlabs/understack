@@ -547,10 +547,6 @@ class TestConfigureTrunk:
         mocker.patch.object(
             understack_trunk_driver, "_add_subports_networks_to_parent_port_switchport"
         )
-        mocker.patch(
-            "neutron_understack.utils.fetch_network_node_trunk_id",
-            return_value="network-node-trunk",
-        )
         check_native_vlan = mocker.patch.object(
             understack_trunk_driver, "_check_native_vlan_conflict"
         )
@@ -574,34 +570,73 @@ class TestConfigureTrunk:
             subports=[],
         )
 
-    def test_network_node_trunk_skips_native_vlan_check(
-        self, mocker, understack_trunk_driver, port_object, port_id
-    ):
-        mocker.patch(
-            "neutron_understack.utils.fetch_port_object", return_value=port_object
-        )
-        mocker.patch(
+
+class TestCheckNativeVlanConflict:
+    """fetch_network_node_trunk_id() is only consulted on an actual collision.
+
+    It can raise when no OVN gateway agent is alive, Ironic can't resolve the
+    gateway host or the network-node trunk doesn't exist yet, and this check
+    runs on every trunk parent bind.
+    """
+
+    @pytest.fixture
+    def nn_trunk_lookup(self, mocker):
+        return mocker.patch(
             "neutron_understack.utils.fetch_network_node_trunk_id",
-            return_value="network-node-trunk",
-        )
-        check_native_vlan = mocker.patch.object(
-            understack_trunk_driver, "_check_native_vlan_conflict"
-        )
-        add_subports_networks = mocker.patch.object(
-            understack_trunk_driver, "_add_subports_networks_to_parent_port_switchport"
+            side_effect=Exception("no alive OVN gateway agent"),
         )
 
-        understack_trunk_driver.configure_trunk(
-            trunk_details={"trunk_id": "network-node-trunk", "sub_ports": []},
-            port_id=port_id,
+    def _check(self, driver, subports, trunk_id="trunk-a"):
+        driver._check_native_vlan_conflict(
+            subports=subports,
+            trunk_id=trunk_id,
             physical_network="physnet-a",
             native_vlan_id=1800,
         )
 
-        check_native_vlan.assert_not_called()
-        add_subports_networks.assert_called_once_with(
-            parent_port=port_object,
-            subports=[],
+    def test_no_subports_skips_network_node_lookup(
+        self, understack_trunk_driver, nn_trunk_lookup
+    ):
+        self._check(understack_trunk_driver, [])
+
+        nn_trunk_lookup.assert_not_called()
+
+    def test_no_collision_skips_network_node_lookup(
+        self, understack_trunk_driver, nn_trunk_lookup
+    ):
+        self._check(
+            understack_trunk_driver,
+            [{"port_id": "sp-1", "segmentation_id": 1801}],
+        )
+
+        nn_trunk_lookup.assert_not_called()
+
+    def test_collision_on_tenant_trunk_is_rejected(
+        self, mocker, understack_trunk_driver
+    ):
+        mocker.patch(
+            "neutron_understack.utils.fetch_network_node_trunk_id",
+            return_value="network-node-trunk",
+        )
+
+        with pytest.raises(SubportSegmentationIDError, match="used as both"):
+            self._check(
+                understack_trunk_driver,
+                [{"port_id": "sp-1", "segmentation_id": 1800}],
+            )
+
+    def test_collision_on_network_node_trunk_is_allowed(
+        self, mocker, understack_trunk_driver
+    ):
+        mocker.patch(
+            "neutron_understack.utils.fetch_network_node_trunk_id",
+            return_value="network-node-trunk",
+        )
+
+        self._check(
+            understack_trunk_driver,
+            [{"port_id": "sp-1", "segmentation_id": 1800}],
+            trunk_id="network-node-trunk",
         )
 
 
@@ -773,20 +808,24 @@ class TestCheckSubportsSegmentationId:
         trunk_id,
         subport,
         port_object,
+        network_id,
+        vlan_network_segment,
     ):
         mocker.patch(
             "neutron_understack.utils.fetch_network_node_trunk_id",
             return_value=str(trunk_id),
         )
-        find_segment = mocker.patch(
-            "neutron_understack.utils.network_segment_by_physnet"
+        mocker.patch(
+            "neutron_understack.utils.network_segment_by_physnet",
+            return_value=vlan_network_segment,
         )
+        port_object.network_id = str(network_id)
+        subport.segmentation_id = vlan_network_segment.segmentation_id
 
         result = understack_trunk_driver._check_subports_segmentation_id(
             [subport], str(trunk_id), port_object
         )
 
-        find_segment.assert_not_called()
         assert result is None
 
     def test_when_segmentation_id_differs_from_native_vlan(
