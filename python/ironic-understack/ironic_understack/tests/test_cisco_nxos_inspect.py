@@ -66,6 +66,13 @@ SHOW_TRANSCEIVER = {
         ]
     }
 }
+SSH_HOST_KEYS = {
+    "rsa": {
+        "public_key": "ssh-rsa AAAAB3NzaC1yc2E=",
+        "fingerprint": "SHA256:example",
+        "bits": 2048,
+    }
+}
 OUTPUTS = [
     VERSION,
     SHOW_INTERFACE,
@@ -96,6 +103,7 @@ def client(mocker):
     client.__enter__.return_value = client
     client.url = "https://192.0.2.20/ins"
     client.show_many.return_value = list(OUTPUTS)
+    client.show_ssh_host_keys.return_value = dict(SSH_HOST_KEYS)
     mocker.patch.object(nxos_api, "NxosClient", return_value=client)
     mocker.patch.object(cisco_nxos_inspect.cisco_nxos_firmware, "record_versions")
     return client
@@ -137,13 +145,14 @@ def test_validate_requires_nxos_address(task):
         CiscoNxosInspect().validate(task)
 
 
-def test_inspect_reads_the_switch_in_one_request(task, client):
+def test_inspect_reads_the_switch(task, client):
     assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
 
     nxos_api.NxosClient.assert_called_once_with(
         "https://192.0.2.20/ins", "svc", "example-pw", verify=False
     )
     client.show_many.assert_called_once_with(cisco_nxos_inspect.COMMANDS)
+    client.show_ssh_host_keys.assert_called_once_with()
     client.__exit__.assert_called_once()
     # Everything goes in the inspection data, nothing on the node itself.
     assert task.node.properties == {}
@@ -202,9 +211,29 @@ def test_inspect_stores_inspection_data(task, client, store, rules, hooks):
             },
         ],
     }
-    hooks.assert_called_once_with(task, inventory, {}, [], None)
-    store.assert_called_once_with(task.node, inventory, {}, task.context)
-    rules.assert_called_once_with(task, inventory, {}, "main")
+    plugin_data = {"ssh_host_keys": SSH_HOST_KEYS}
+    hooks.assert_called_once_with(task, inventory, plugin_data, [], None)
+    store.assert_called_once_with(task.node, inventory, plugin_data, task.context)
+    rules.assert_called_once_with(task, inventory, plugin_data, "main")
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {},
+        nxos_api.NxosApiError("'show ssh key': % Invalid command"),
+        requests.ConnectionError("reset"),
+    ],
+    ids=["not-reported", "rejected", "unreachable"],
+)
+def test_missing_ssh_host_keys_do_not_fail_inspection(task, client, store, keys):
+    if isinstance(keys, Exception):
+        client.show_ssh_host_keys.side_effect = keys
+    else:
+        client.show_ssh_host_keys.return_value = keys
+
+    assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
+    assert store.call_args.args[2] == {}
 
 
 @pytest.mark.parametrize(

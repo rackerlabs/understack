@@ -412,3 +412,142 @@ def test_show_many_partial_answer_is_not_a_batch_error():
     results = client.show_many(["show version", "show interface"])
     assert results[0] == {"a": 1}
     assert str(results[1]) == "'show interface': no response"
+
+
+RSA_KEY = (
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDCptvETqu4yiwAqSYmvHNkzW2DExC7HRrL17G"
+    "//h+eKwggjuVJic9LJ6pFrRpIY1dF/LMZ6n/mFiqRYbBx2QEcny1TzoKk4Ns93QsH0UOzyp/loRP"
+    "DIKbu+aN1oGcoYXXc8cTYfqk20dSspFjLiz0vyW3WLaBOzbgZPc47CwcEhQ=="
+)
+RSA_FINGERPRINT = "SHA256:VAqDCC7tYqgGzaHr+WVvjXnkGh2H0BwWBX2q3DBXGv4"
+ECDSA_KEY = (
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBF9W"
+    "fe1kIydK3QLCunu9kTOvq7e74D6YhgmJKW9GJh2kMV+/mvAZbaw6dxC6pVo26CQPnvx2LJKDpwn9"
+    "cGa8uXU="
+)
+ECDSA_FINGERPRINT = "SHA256:wzA+POwNiChjbLikBbZNzMNoftyQgi5L00AcAzrMX+s"
+
+
+def _wrapped(key: str, width: int = 80) -> str:
+    """Wrap a key over lines as ``show ssh key`` prints it."""
+    return "\n".join(key[i : i + width] for i in range(0, len(key), width))
+
+
+# Shaped like the Nexus 9000 security configuration guide's example output.
+SHOW_SSH_KEY = f"""
+could not retrieve dsa key information
+**************************************
+rsa Keys generated:Tue Mar 14 13:13:47 2017
+
+{_wrapped(RSA_KEY)}
+
+bitcount:1024
+fingerprint:
+SHA256:ignored-the-key-is-hashed-instead
+**************************************
+ecdsa Keys generated:Tue Mar 14 13:14:02 2017
+
+{_wrapped(ECDSA_KEY)}
+
+bitcount:256
+fingerprint:
+00:00:5e:00:53:01:00:00:5e:00:53:02:00:00:00:00
+**************************************
+"""
+
+
+def test_parse_ssh_host_keys():
+    assert nxos_api.parse_ssh_host_keys(SHOW_SSH_KEY) == {
+        "rsa": {
+            "public_key": RSA_KEY,
+            "fingerprint": RSA_FINGERPRINT,
+            "bits": 1024,
+            "generated": "Tue Mar 14 13:13:47 2017",
+        },
+        "ecdsa": {
+            "public_key": ECDSA_KEY,
+            "fingerprint": ECDSA_FINGERPRINT,
+            "bits": 256,
+            "generated": "Tue Mar 14 13:14:02 2017",
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "could not retrieve rsa key information\n",
+        "*****\nrsa Keys generated:Tue Mar 14 13:13:47 2017\nbitcount:1024\n*****",
+        "*****\nrsa Keys generated:Tue Mar 14 2017\nssh-rsa not!base64\n*****",
+    ],
+    ids=["empty", "no-keys", "no-key-text", "not-base64"],
+)
+def test_parse_ssh_host_keys_skips_unusable_output(text):
+    assert nxos_api.parse_ssh_host_keys(text) == {}
+
+
+def test_parse_ssh_host_keys_without_bitcount_or_date():
+    text = f"*****\nrsa Keys generated:\n{RSA_KEY}\n*****"
+    assert nxos_api.parse_ssh_host_keys(text) == {
+        "rsa": {"public_key": RSA_KEY, "fingerprint": RSA_FINGERPRINT}
+    }
+
+
+def test_show_text_uses_cli_ascii():
+    client, session = _client(
+        _response(json={"jsonrpc": "2.0", "result": {"msg": "text\n"}, "id": 1})
+    )
+
+    assert client.show_text("show ssh key") == "text\n"
+    (entry,) = session.post.call_args.kwargs["json"]
+    assert entry["method"] == "cli_ascii"
+    assert entry["params"] == {"cmd": "show ssh key", "version": 1}
+
+
+def test_show_text_refuses_non_show_commands():
+    client, session = _client(_response(json={}))
+    with pytest.raises(ValueError, match="only show commands"):
+        client.show_text("ssh key rsa 2048 force")
+    session.post.assert_not_called()
+
+
+def test_show_ssh_host_keys():
+    client, _ = _client(
+        _response(json={"jsonrpc": "2.0", "result": {"msg": SHOW_SSH_KEY}, "id": 1})
+    )
+    assert set(client.show_ssh_host_keys()) == {"rsa", "ecdsa"}
+
+
+def test_configure_sends_each_command_in_order():
+    client, session = _client(
+        _response(
+            json=[
+                {"jsonrpc": "2.0", "result": None, "id": 1},
+                {"jsonrpc": "2.0", "result": None, "id": 2},
+            ]
+        )
+    )
+
+    client.configure(["no feature ssh", "ssh key rsa 2048 force"])
+
+    payload = session.post.call_args.kwargs["json"]
+    assert [(e["id"], e["method"], e["params"]["cmd"]) for e in payload] == [
+        (1, "cli", "no feature ssh"),
+        (2, "cli", "ssh key rsa 2048 force"),
+    ]
+
+
+def test_configure_raises_the_rejected_command():
+    client, _ = _client(
+        _response(
+            status=500,
+            json={
+                "jsonrpc": "2.0",
+                "error": {"code": -32602, "data": {"msg": "% Invalid number"}},
+                "id": 1,
+            },
+        )
+    )
+    with pytest.raises(nxos_api.NxosApiError, match=r"ssh key rsa 9 force.*Invalid"):
+        client.configure(["ssh key rsa 9 force"])

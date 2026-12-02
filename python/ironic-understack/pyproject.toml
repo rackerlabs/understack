@@ -45,6 +45,7 @@ idrac-redfish-understack = "ironic_understack.drivers.redfish_inspect_understack
 panos = "ironic_understack.drivers.panos_inspect:PanosInspect"
 
 [project.entry-points."ironic.hardware.interfaces.management"]
+cisco_nxos = "ironic_understack.drivers.cisco_nxos_management:CiscoNxosManagement"
 panos = "ironic_understack.drivers.panos_management:PanosManagement"
 
 [project.entry-points."ironic.hardware.interfaces.power"]
