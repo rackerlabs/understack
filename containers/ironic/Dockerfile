@@ -9,15 +9,17 @@ RUN apt-get update && \
         git \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# pbr versions the package from its git history; the commits are enough,
+# so skip the trees and blobs (nova's full history is ~10x the size)
 # renovate: name=openstack/ironic repo=https://github.com/rackerlabs/ironic.git branch=understack/2026.2
 ARG IRONIC_GIT_REF=92c228dd439db107dc42c618b249a401c19a1b2a
 ADD --keep-git-dir=true https://github.com/rackerlabs/ironic.git#${IRONIC_GIT_REF} /src/ironic
-RUN git -C /src/ironic fetch --unshallow --tags
+RUN git -C /src/ironic fetch --filter=tree:0 --unshallow --tags
 
 # renovate: name=openstack/sushy repo=https://github.com/rackerlabs/sushy.git branch=understack/2026.2
 ARG SUSHY_GIT_REF=3da92dc4026f2110377b83f4960140bf1abbd730
 ADD --keep-git-dir=true https://github.com/openstack/sushy.git#${SUSHY_GIT_REF} /src/sushy
-RUN git -C /src/sushy fetch --unshallow --tags && \
+RUN git -C /src/sushy fetch --filter=tree:0 --unshallow --tags && \
     sed -i '/sushy==.*/d' /upper-constraints.txt
 
 COPY python/ironic-understack /src/understack/ironic-understack

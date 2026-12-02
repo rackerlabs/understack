@@ -4,10 +4,12 @@ FROM quay.io/airshipit/cinder:2026.1-ubuntu_noble@sha256:008679877d3ab53f255400d
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /bin/
 
+# pbr versions the package from its git history; the commits are enough,
+# so skip the trees and blobs (nova's full history is ~10x the size)
 # renovate: name=openstack/cinder repo=https://github.com/rackerlabs/cinder.git branch=understack/2026.1
 ARG CINDER_GIT_REF=809e5c68c6bf7f84e9b4b8b201e41f1834afbfe2
 ADD --keep-git-dir=true https://github.com/rackerlabs/cinder.git#${CINDER_GIT_REF} /src/cinder
-RUN git -C /src/cinder fetch --unshallow --tags
+RUN git -C /src/cinder fetch --filter=tree:0 --unshallow --tags
 
 COPY python/cinder-understack /src/cinder-understack
 

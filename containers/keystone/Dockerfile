@@ -4,10 +4,12 @@ FROM quay.io/airshipit/keystone:2026.1-ubuntu_noble@sha256:8ff4e3c3e222fa62ef0db
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /bin/
 
+# pbr versions the package from its git history; the commits are enough,
+# so skip the trees and blobs (nova's full history is ~10x the size)
 # renovate: name=openstack/keystone repo=https://github.com/rackerlabs/keystone.git branch=understack/2026.1
 ARG KEYSTONE_GIT_REF=f01950b7caf547970e961c076b74f6157b7bad84
 ADD --keep-git-dir=true https://github.com/rackerlabs/keystone.git#${KEYSTONE_GIT_REF} /src/keystone
-RUN git -C /src/keystone fetch --unshallow --tags
+RUN git -C /src/keystone fetch --filter=tree:0 --unshallow --tags
 
 
 RUN --mount=type=cache,target=/root/.cache/uv \

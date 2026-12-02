@@ -20,7 +20,10 @@ on:
       - "containers/skyline/**"
       - ".github/workflows/containers-openstack.yaml"
       - ".github/workflows/build-container-reuse.yaml"
-      - "python/**"
+      - "python/cinder-understack/**"
+      - "python/ironic-understack/**"
+      - "python/neutron-understack/**"
+      - "python/nova-understack/**"
   pull_request:
     types: [opened, synchronize, reopened, closed]
     paths: *triggerpaths
@@ -29,7 +32,42 @@ on:
     types: [checks_requested]
 
 jobs:
+  # Pull requests and pushes to main only build the images whose inputs
+  # changed. Tags, manual runs and the merge queue build every image.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      filtered: ${{ steps.filter.outcome == 'success' }}
+      images: ${{ steps.filter.outputs.changes || '[]' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: (github.event_name == 'pull_request' && github.event.action != 'closed') || (github.event_name == 'push' && github.ref_type == 'branch')
+        with:
+          # one filter per image, named like the matrix project
+          filters: |
+            shared: &shared
+              - .github/workflows/containers-openstack.yaml
+              - .github/workflows/build-container-reuse.yaml
+            cinder: [*shared, containers/cinder/**, python/cinder-understack/**]
+            glance: [*shared, containers/glance/**]
+            horizon: [*shared, containers/horizon/**]
+            ironic: [*shared, containers/ironic/**, python/ironic-understack/**]
+            keystone: [*shared, containers/keystone/**]
+            neutron: [*shared, containers/neutron/**, python/neutron-understack/**]
+            nova: [*shared, containers/nova/**, python/nova-understack/**]
+            octavia: [*shared, containers/octavia/**]
+            openstack-client: [*shared, containers/openstack-client/**]
+            placement: [*shared, containers/placement/**]
+            skyline: [*shared, containers/skyline/**]
+
   openstack:
+    needs: [changes]
     strategy:
       matrix:
         project:
@@ -46,8 +84,10 @@ jobs:
       container_name: ${{ matrix.project }}
       dockerfile_path: containers/${{ matrix.project }}/Dockerfile
       latest_name: "2026.1"
+      build: ${{ needs.changes.outputs.filtered != 'true' || contains(fromJSON(needs.changes.outputs.images), matrix.project) }}
 
   openstack-2026-2:
+    needs: [changes]
     strategy:
       matrix:
         project:
@@ -61,6 +101,7 @@ jobs:
       container_name: ${{ matrix.project }}
       dockerfile_path: containers/${{ matrix.project }}/Dockerfile
       latest_name: "2026.2"
+      build: ${{ needs.changes.outputs.filtered != 'true' || contains(fromJSON(needs.changes.outputs.images), matrix.project) }}
 
   # Required status check, enforced only in the merge queue where this
   # workflow always runs. On pull requests required-checks-pr.yaml posts a
