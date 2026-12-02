@@ -707,9 +707,9 @@ def network_fabric_vlan(network_id: str) -> int | None:
 def is_network_fabric_vlan(network_id: str, vlan: int) -> bool:
     """Return True if vlan is the network's fabric_vlan.
 
-    A fabric_vlan lies in a shared segment range, so allowed_tenant_vlan_id_ranges()
-    excludes it. The network's own fabric_vlan is exempt from that range check;
-    any other VLAN in the fabric range is not.
+    The fabric range need not lie inside default_tenant_vlan_id_range, so a
+    subport tagged with its own network's fabric_vlan is exempt from the trunk
+    driver's tenant VLAN range check; the tag maps to itself.
     """
     fabric_vlan = network_fabric_vlan(network_id)
     return fabric_vlan is not None and vlan == fabric_vlan

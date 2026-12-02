@@ -337,6 +337,33 @@ class UnderstackDriver(MechanismDriver):
                 self._bind_port_segment(context, segment)
                 return
 
+    def _undo_trunk_configuration(self, trunk_details: dict, host: str) -> None:
+        """Remove subport binding levels and unused segments for a failed bind.
+
+        configure_trunk() may have created level-0 bindings and dynamic
+        segments for some subports before failing on a later one.
+        """
+        try:
+            self.trunk_driver.clean_trunk(trunk_details, host)
+        except Exception:
+            LOG.exception(
+                "Failed to clean up subports of trunk %s on host %s after a "
+                "failed parent port binding",
+                trunk_details.get("trunk_id"),
+                host,
+            )
+
+    def _release_native_segment_if_unused(self, segment: dict) -> None:
+        try:
+            if not utils.ports_bound_to_segment(segment[api.ID]):
+                utils.release_dynamic_segment(segment[api.ID])
+        except Exception:
+            LOG.exception(
+                "Failed to release native VLAN segment %s after a failed "
+                "parent port binding",
+                segment[api.ID],
+            )
+
     def _bind_port_segment(self, context: PortContext, segment):
         network_id = context.current["network_id"]
         mac_address = context.current["mac_address"]
@@ -364,7 +391,9 @@ class UnderstackDriver(MechanismDriver):
             physnet,
         )
 
+        freshly_allocated_segment = None
         current_vlan_segment = utils.vlan_segment_for_physnet(context, physnet)
+
         if current_vlan_segment:
             LOG.info(
                 "vlan segment: %(segment)s already preset for physnet: %(physnet)s",
@@ -383,14 +412,32 @@ class UnderstackDriver(MechanismDriver):
             )
             if fabric_vlan is not None:
                 segment_spec["segmentation_id"] = fabric_vlan
-            dynamic_segment = context.allocate_dynamic_segment(segment=segment_spec)
+            freshly_allocated_segment = context.allocate_dynamic_segment(
+                segment=segment_spec
+            )
+            dynamic_segment = freshly_allocated_segment
 
         LOG.debug("bind_port_segment: Native VLAN segment %s", dynamic_segment)
 
         trunk_details = context.current.get("trunk_details") or {}
         port_id = context.current["id"]
-        if trunk_details:
-            self.trunk_driver.configure_trunk(trunk_details, port_id)
+        try:
+            if trunk_details:
+                self.trunk_driver.configure_trunk(
+                    trunk_details=trunk_details,
+                    port_id=port_id,
+                    physical_network=physnet,
+                    native_vlan_id=dynamic_segment[api.SEGMENTATION_ID],
+                )
+        except Exception:
+            # Undo what this bind created, then re-raise the original error.
+            # Each cleanup step is guarded so a failure in it is logged and can
+            # never replace the exception that failed the binding.
+            if trunk_details:
+                self._undo_trunk_configuration(trunk_details, context.host)
+            if freshly_allocated_segment:
+                self._release_native_segment_if_unused(freshly_allocated_segment)
+            raise
 
         LOG.debug("continue_binding for segment: %s", segment)
         context.continue_binding(

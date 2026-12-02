@@ -284,11 +284,25 @@ class TestFabricVlanTrunk(_FabricVlanMixin, UnderstackMl2TrunkScenarioBase):
         assert segment[segments_db.SEGMENTATION_ID] == FABRIC_VLAN
 
     @pytest.mark.scenario("SVLAN-09")
-    def test_subport_tagged_with_another_fabric_vlan_is_rejected(self):
+    def test_subport_tagged_with_another_fabric_range_vlan_is_allowed(self):
+        parent_net = self._make_fabric_network(fabric_vlan=FABRIC_MIN, name="parent")
+        parent_id = self._bind_baremetal_port(parent_net["id"], DEFAULT_PHYSNET, "h")
+        sub_net = self._make_fabric_network(name="sub")
+        subport_id = self._plain_port(sub_net["id"])
+
+        self._add_subport(parent_id, subport_id, FABRIC_VLAN + 1)
+
+        levels = ml2_db.get_binding_level_objs(self.context, subport_id, "h")
+        assert len(levels) == 1, levels
+        segment = segments_db.get_segment_by_id(self.context, levels[0].segment_id)
+        assert segment[segments_db.SEGMENTATION_ID] == FABRIC_VLAN
+
+    @pytest.mark.scenario("SVLAN-09")
+    def test_subport_tagged_with_parent_native_fabric_vlan_is_rejected(self):
         parent_net = self._make_fabric_network(fabric_vlan=FABRIC_MIN, name="parent")
         parent_id = self._bind_baremetal_port(parent_net["id"], DEFAULT_PHYSNET, "h")
         sub_net = self._make_fabric_network(name="sub")
         subport_id = self._plain_port(sub_net["id"])
 
         with pytest.raises(cb_exc.CallbackFailure):
-            self._add_subport(parent_id, subport_id, FABRIC_VLAN + 1)
+            self._add_subport(parent_id, subport_id, FABRIC_MIN)
