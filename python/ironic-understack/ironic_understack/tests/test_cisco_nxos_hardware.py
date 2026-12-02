@@ -10,7 +10,7 @@ def test_cisco_nxos_is_a_netdev():
     assert issubclass(CiscoNxosHardware, NetdevHardware)
 
 
-def test_cisco_nxos_matches_netdev_except_inspect_and_firmware():
+def test_cisco_nxos_matches_netdev_except_its_own_interfaces():
     hw = CiscoNxosHardware()
     netdev = NetdevHardware()
     for name in (
@@ -18,7 +18,6 @@ def test_cisco_nxos_matches_netdev_except_inspect_and_firmware():
         "supported_boot_interfaces",
         "supported_console_interfaces",
         "supported_deploy_interfaces",
-        "supported_management_interfaces",
         "supported_network_interfaces",
         "supported_power_interfaces",
         "supported_raid_interfaces",
@@ -29,7 +28,7 @@ def test_cisco_nxos_matches_netdev_except_inspect_and_firmware():
         assert getattr(hw, name) == getattr(netdev, name), name
 
 
-def test_cisco_nxos_inspect_and_firmware_default_to_cisco_nxos():
+def test_cisco_nxos_interfaces_default_to_cisco_nxos():
     hw = CiscoNxosHardware()
     assert _interface_names(hw.supported_inspect_interfaces) == [
         "CiscoNxosInspect",
@@ -38,4 +37,8 @@ def test_cisco_nxos_inspect_and_firmware_default_to_cisco_nxos():
     assert _interface_names(hw.supported_firmware_interfaces) == [
         "CiscoNxosFirmware",
         "NoFirmware",
+    ]
+    assert _interface_names(hw.supported_management_interfaces) == [
+        "CiscoNxosManagement",
+        "NoopManagement",
     ]
