@@ -19,7 +19,7 @@ _mech_understack_opts = [
     ),
     cfg.ListOpt(
         "default_tenant_vlan_id_range",
-        default=[2, 3871],
+        default=[2, 3799],
         item_type=cfg.types.Integer(min=1, max=4094),
         help=(
             "Two comma-separated integers defining the inclusive VLAN range used "
