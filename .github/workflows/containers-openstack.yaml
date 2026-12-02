@@ -63,3 +63,19 @@ jobs:
       dockerfile_path: containers/${{ matrix.project }}/Dockerfile
       build_args: OPENSTACK_VERSION=2026.2
       latest_name: "2026.2"
+
+  # Required status check, enforced only in the merge queue where this
+  # workflow always runs. On pull requests required-checks-pr.yaml posts a
+  # passing check with the same name so the PR can enter the queue.
+  result:
+    name: openstack-containers-result
+    if: always() && github.event_name == 'merge_group'
+    needs: [openstack, openstack-2026-2]
+    runs-on: ubuntu-latest
+    steps:
+      - name: fail if any build failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "${NEEDS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "${NEEDS}" | jq -e 'all(.[]; .result == "success")' > /dev/null

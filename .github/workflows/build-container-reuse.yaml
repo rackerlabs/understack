@@ -92,7 +92,8 @@ jobs:
           build-args: ${{ inputs.build_args }}
           context: ${{ inputs.context_path }}
           pull: true
-          push: true
+          # merge queue runs only verify the build; there's no tag to push to
+          push: ${{ github.event_name != 'merge_group' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
