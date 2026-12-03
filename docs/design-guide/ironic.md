@@ -86,12 +86,13 @@ configuration. The no-op interfaces remain available as fallbacks.
       `vendor`, `part_number`, `revision`, `serial_number`, and
       `cisco_product_id` for Cisco-coded optics) from
       `show interface transceiver`.
-    - `chassis_mac`: the switch MAC from `show vdc detail`. It is its own key,
-      as agent inspection keeps `bmc_mac`, because it is not a port and
-      should get no baremetal port. A server's LLDP data from its BMC can be
+    - `chassis`: the switch itself, with `hostname` from `show version` and
+      `mac_address`, the switch MAC from `show vdc detail`. The MAC is kept
+      out of `interfaces`, as agent inspection keeps `bmc_mac`, because it is
+      not a port and should get no baremetal port. A server's LLDP data from its BMC can be
       matched whichever chassis ID the switch sends: by default NX-OS sends
       each interface's own MAC, and with `lldp chassis-id switch` it sends
-      `chassis_mac`. The LLDP port ID is the interface name either way.
+      `chassis.mac_address`. The LLDP port ID is the interface name either way.
     - `system_vendor`: `manufacturer`, `product_name` and `serial_number`
       from `show version`, shaped like redfish inspection's. The model drops
       the leading `cisco`, `Chassis` and anything after it, and the family

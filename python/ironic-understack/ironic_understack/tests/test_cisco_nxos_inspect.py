@@ -11,6 +11,7 @@ from ironic_understack.drivers.cisco_nxos_inspect import CiscoNxosInspect
 from ironic_understack.utils import nxos_api
 
 VERSION = {
+    "host_name": "leaf-example-1",
     "nxos_ver_str": "10.3(4a)",
     "chassis_id": "cisco Nexus9000 C93180YC-FX Chassis",
     "proc_board_id": "FDO00000001",
@@ -185,7 +186,10 @@ def test_inspect_stores_inspection_data(task, client, store, rules, hooks):
         },
         "cpu": {"model_name": "Intel(R) Xeon(R) CPU D-1526 @ 1.80GHz", "count": 8},
         "memory": {"total": 16703582208, "physical_mb": 15929},
-        "chassis_mac": "00:de:fb:00:00:00",
+        "chassis": {
+            "hostname": "leaf-example-1",
+            "mac_address": "00:de:fb:00:00:00",
+        },
         "components": [
             {
                 "name": "Chassis",
@@ -220,7 +224,7 @@ def test_missing_chassis_mac_does_not_fail_inspection(task, client, store, vdc):
     _switch_reports(client, vdc=vdc)
 
     assert CiscoNxosInspect().inspect_hardware(task) == states.MANAGEABLE
-    assert "chassis_mac" not in _inventory(store)
+    assert _inventory(store)["chassis"] == {"hostname": "leaf-example-1"}
 
 
 @pytest.mark.parametrize("output", [{}, nxos_api.NxosApiError("% Invalid command")])
@@ -294,6 +298,29 @@ def test_inventory_leaves_out_what_is_not_reported(task, client, store):
     assert inventory["system_vendor"] == {"manufacturer": "Cisco Systems, Inc."}
     assert "cpu" not in inventory
     assert "memory" not in inventory
+    assert inventory["chassis"] == {"mac_address": "00:de:fb:00:00:00"}
+
+
+def test_no_chassis_when_neither_hostname_nor_mac_is_reported(task, client, store):
+    _switch_reports(client, version={"nxos_ver_str": "10.3(4a)"}, vdc={})
+
+    CiscoNxosInspect().inspect_hardware(task)
+
+    assert "chassis" not in _inventory(store)
+
+
+@pytest.mark.parametrize(
+    ("host_name", "expected"),
+    [
+        ("leaf-example-1", {"hostname": "leaf-example-1"}),
+        ("  leaf-example-1 ", {"hostname": "leaf-example-1"}),
+        ("   ", {}),
+        (None, {}),
+        (42, {}),
+    ],
+)
+def test_chassis_hostname(host_name, expected):
+    assert cisco_nxos_inspect.chassis({"host_name": host_name}, None) == expected
 
 
 @pytest.mark.parametrize(
