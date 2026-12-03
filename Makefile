@@ -79,3 +79,19 @@ docs: $(ACTIVATE) wftmpls $(NEUTRON_SAMPLE_CONFIG) unreleased-notes component-do
 .PHONY: docs-local
 docs-local: $(ACTIVATE) wftmpls $(NEUTRON_SAMPLE_CONFIG) unreleased-notes component-docs-check ## Build and locally host the documentation
 	$(PROPERDOCS) serve --strict --livereload
+
+D2FILES := $(wildcard docs/assets/diagrams/*.d2)
+D2SVGS := $(D2FILES:.d2=.svg)
+
+# Renders with the local d2 binary (https://d2lang.com). Set KROKI_URL to
+# render through a Kroki server instead, e.g. KROKI_URL=https://kroki.example.com
+docs/assets/diagrams/%.svg: docs/assets/diagrams/%.d2
+ifdef KROKI_URL
+	curl --silent --fail --request POST --header "Content-Type: text/plain" \
+		--data-binary "@$<" --output "$@" "$(KROKI_URL)/d2/svg"
+else
+	d2 --layout dagre "$<" "$@"
+endif
+
+.PHONY: docs-diagrams
+docs-diagrams: $(D2SVGS) ## Generate SVGs from D2 diagram sources
