@@ -87,6 +87,9 @@ def main() -> None:
 
     - Transition the node to the 'available' state (implies cleaning).
 
+    - If the node is in maintenance from a previous failed enrollment, clear
+      it. If it is in maintenance for any other reason, refuse to proceed.
+
     - If any step after the node is found or created fails, put the node into
       maintenance mode with the failure as the reason, unless Ironic is still
       working on it (e.g. our wait timed out during cleaning).
@@ -138,10 +141,19 @@ def enroll(
             f"is in '{node.provision_state}'."
         )
 
+    # Someone else put the node into maintenance for their own reasons, so
+    # leave it alone (and don't overwrite their reason with ours).
+    if node.maintenance and not is_our_maintenance(node):
+        raise Exception(
+            f"Re-enroll cannot proceed because node {node.uuid} is in maintenance "
+            f"mode with reason {node.maintenance_reason!r}. An operator should "
+            f"clear maintenance mode on the node before re-enrolling it."
+        )
+
     try:
-        # Enrollment is a deliberate operator action, so clear maintenance
-        # before touching the node. Ironic refuses manual cleaning (runbooks)
-        # in maintenance and pauses automated cleaning until it is cleared.
+        # Maintenance set by a previous failed enrollment: clear it before
+        # touching the node. Ironic refuses manual cleaning (runbooks) in
+        # maintenance and pauses automated cleaning until it is cleared.
         if node.maintenance:
             logger.info(
                 "[node:%s] Clearing maintenance mode, previous reason: %s",
@@ -199,6 +211,11 @@ def record_failure(node: Node, exc: Exception) -> None:
         ironic_node.set_maintenance(node, maintenance_reason(exc))
     except Exception:
         logger.exception("[node:%s] Failed to set maintenance reason", node.uuid)
+
+
+def is_our_maintenance(node: Node) -> bool:
+    """Whether the node's maintenance was set by a previous enrollment failure."""
+    return (node.maintenance_reason or "").startswith(MAINTENANCE_REASON_PREFIX)
 
 
 def maintenance_reason(exc: Exception) -> str:

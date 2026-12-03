@@ -996,6 +996,36 @@ def test_enroll_clears_maintenance_before_touching_node(mocker, state):
     assert [c[0] for c in order.mock_calls].count("clear_maintenance") == 1
 
 
+@pytest.mark.parametrize("reason", ["operator: bad DIMM", "", None])
+def test_enroll_refuses_node_in_someone_elses_maintenance(mocker, reason):
+    node = SimpleNamespace(
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+        maintenance=True,
+        maintenance_reason=reason,
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    clear = mocker.patch.object(enroll_server.ironic_node, "clear_maintenance")
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    update = mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    manageable = mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
+
+    with pytest.raises(Exception, match="should clear maintenance mode"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    clear.assert_not_called()
+    maintenance.assert_not_called()
+    update.assert_not_called()
+    manageable.assert_not_called()
+    destructive_enroll.assert_not_called()
+
+
 def test_enroll_does_not_clear_maintenance_when_not_set(mocker):
     node = SimpleNamespace(
         uuid="node-123",
