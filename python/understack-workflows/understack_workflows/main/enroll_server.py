@@ -4,7 +4,9 @@ import argparse
 import json
 import logging
 import os
+from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import quote
 
 from ironicclient.v1.node import Node
 
@@ -28,6 +30,17 @@ ENROLLABLE_STATES = {"clean failed", "inspect failed", "enroll", "manageable"}
 
 MAINTENANCE_REASON_PREFIX = "enroll: "
 MAINTENANCE_REASON_MAX_LENGTH = 200
+REDACTED = "***REDACTED***"
+
+
+class NodeUpdateError(Exception):
+    """Updating the Ironic node's attributes (which include BMC credentials) failed.
+
+    Its message is deliberately generic: Ironic or ironicclient may echo the
+    rejected patch, password included, in the underlying error.  That error is
+    kept as __cause__ for the logs but must never reach the maintenance reason.
+    """
+
 
 # Provision states in which Ironic is still working on the node.  Setting
 # maintenance in these states would stall the operation: Ironic ignores agent
@@ -165,13 +178,13 @@ def enroll(
         if node.provision_state == "enroll":
             # From "enroll", "manage" validates the BMC credentials, so update
             # first in case Ironic holds a stale BMC address or password.
-            ironic_node.update_ironic_node(node, node_attributes)
+            update_node(node, node_attributes)
             ironic_node.make_manageable(node)
         else:
             # Ironic refuses driver/interface changes in failed states such as
             # "inspect failed", so make those nodes manageable before updating.
             ironic_node.make_manageable(node)
-            ironic_node.update_ironic_node(node, node_attributes)
+            update_node(node, node_attributes)
 
         do_destructive_enroll(
             bmc, node, firmware_update, raid_configure, post_inspection_runbooks
@@ -181,11 +194,22 @@ def enroll(
         )
         return str(node.uuid)
     except Exception as exc:
-        record_failure(node, exc)
+        record_failure(node, exc, secrets=(bmc.password, old_password))
         raise
 
 
-def record_failure(node: Node, exc: Exception) -> None:
+def update_node(node: Node, attrs: ironic_node.NodeAttributes) -> None:
+    """Update the node's attributes, hiding the error detail (see NodeUpdateError)."""
+    try:
+        ironic_node.update_ironic_node(node, attrs)
+    except Exception as exc:
+        raise NodeUpdateError(
+            f"failed to update Ironic node {node.uuid} attributes "
+            f"({type(exc).__name__}), see workflow logs"
+        ) from exc
+
+
+def record_failure(node: Node, exc: Exception, secrets: Iterable[str | None]) -> None:
     """Put the node into maintenance with the failure as the reason.
 
     The failure may just be our own wait timing out while Ironic is still
@@ -193,9 +217,13 @@ def record_failure(node: Node, exc: Exception) -> None:
     Maintenance would stall that operation, so we re-fetch the node and leave
     it alone if it is still in progress.
 
+    Anyone with read access to the node can see the reason, so it is built by
+    maintenance_reason(), which scrubs ``secrets`` out of it.
+
     Never raises: the original enrollment error is what matters.
     """
     try:
+        reason = maintenance_reason(exc, secrets)
         provision_state = ironic_node.refresh(
             node, fields=["provision_state"]
         ).provision_state
@@ -205,10 +233,10 @@ def record_failure(node: Node, exc: Exception) -> None:
                 "node is still in progress in provision state %r: %s",
                 node.uuid,
                 provision_state,
-                exc,
+                reason,
             )
             return
-        ironic_node.set_maintenance(node, maintenance_reason(exc))
+        ironic_node.set_maintenance(node, reason)
     except Exception:
         logger.exception("[node:%s] Failed to set maintenance reason", node.uuid)
 
@@ -218,10 +246,37 @@ def is_our_maintenance(node: Node) -> bool:
     return (node.maintenance_reason or "").startswith(MAINTENANCE_REASON_PREFIX)
 
 
-def maintenance_reason(exc: Exception) -> str:
-    """Format an enrollment failure as an Ironic maintenance reason."""
-    message = str(exc) or f"failed with {type(exc).__name__}"
+def maintenance_reason(exc: Exception, secrets: Iterable[str | None] = ()) -> str:
+    """Format an enrollment failure as an Ironic maintenance reason.
+
+    The reason is visible to anyone who can read the node, so every secret in
+    ``secrets`` (the BMC passwords) is scrubbed out of the exception text,
+    including the escaped forms it takes when an error echoes it as JSON, as a
+    Python repr, or URL-encoded.  Scrubbing happens before truncation so a
+    secret can't survive by being cut in half.
+    """
+    message = _scrub(str(exc), secrets) or f"failed with {type(exc).__name__}"
     return f"{MAINTENANCE_REASON_PREFIX}{message}"[:MAINTENANCE_REASON_MAX_LENGTH]
+
+
+def _scrub(text: str, secrets: Iterable[str | None]) -> str:
+    variants = set()
+    for secret in secrets:
+        if not isinstance(secret, str) or not secret:
+            continue
+        variants.update(
+            {
+                secret,
+                json.dumps(secret)[1:-1],
+                json.dumps(secret, ensure_ascii=False)[1:-1],
+                repr(secret)[1:-1],
+                quote(secret, safe=""),
+            }
+        )
+    # Longest first, so a secret that contains another is replaced whole.
+    for variant in sorted(variants, key=len, reverse=True):
+        text = text.replace(variant, REDACTED)
+    return text
 
 
 def do_destructive_enroll(

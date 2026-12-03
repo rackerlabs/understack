@@ -1,9 +1,11 @@
 import argparse
+import json
 import secrets
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 from unittest.mock import call
+from urllib.parse import quote
 
 import pytest
 from ironicclient import exc as ironic_exc
@@ -891,10 +893,17 @@ def test_update_failure_records_reason_and_stops_enrollment(mocker):
     )
     destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
 
-    with pytest.raises(RuntimeError, match="update failed"):
+    with pytest.raises(enroll_server.NodeUpdateError) as excinfo:
         enroll_server.enroll("10.0.0.10", False, False, None, None, [])
 
-    maintenance.assert_called_once_with(node, "enroll: update failed")
+    # The original error is kept for the logs, but only a generic reason is
+    # recorded on the node.
+    assert str(excinfo.value.__cause__) == "update failed"
+    maintenance.assert_called_once_with(
+        node,
+        "enroll: failed to update Ironic node node-123 attributes (RuntimeError), "
+        "see workflow logs",
+    )
     destructive_enroll.assert_not_called()
 
 
@@ -1126,3 +1135,107 @@ def test_refresh_failure_skips_maintenance_and_preserves_error(mocker):
         enroll_server.enroll("10.0.0.10", False, False, None, None, [])
 
     maintenance.assert_not_called()
+
+
+# Characters that JSON, repr and URL encoding all escape differently.
+BMC_PASSWORD = "n3w\"P\\a$s w/rd'&é"
+OLD_BMC_PASSWORD = "old-Secret-123"
+
+
+def _password_forms(password):
+    """Ways the password could appear in an error message."""
+    return {
+        password,
+        json.dumps(password)[1:-1],
+        json.dumps(password, ensure_ascii=False)[1:-1],
+        repr(password)[1:-1],
+        quote(password, safe=""),
+    }
+
+
+def _enroll_with_bmc_password(mocker, **failure):
+    """Run enroll with a real BMC password and return the recorded reason."""
+    node = SimpleNamespace(maintenance=False, uuid="node-123", provision_state="enroll")
+    bmc = make_bmc(mocker)
+    bmc.password = BMC_PASSWORD
+    mocker.patch.object(enroll_server, "bmc_for_ip_address", return_value=bmc)
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="manageable"),
+    )
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server, "do_destructive_enroll")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    for name, exc in failure.items():
+        target = (
+            enroll_server
+            if name == "do_destructive_enroll"
+            else enroll_server.ironic_node
+        )
+        mocker.patch.object(target, name, side_effect=exc)
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        enroll_server.enroll("10.0.0.10", False, False, OLD_BMC_PASSWORD, None, [])
+
+    maintenance.assert_called_once()
+    return maintenance.call_args.args[1]
+
+
+def _assert_no_password(reason):
+    for password in (BMC_PASSWORD, OLD_BMC_PASSWORD):
+        for form in _password_forms(password):
+            assert form not in reason
+
+
+def test_update_failure_echoing_patch_does_not_leak_password(mocker):
+    # As if Ironic rejected the patch and echoed it back in the error.
+    patch = [
+        {"op": "add", "path": "/driver_info/redfish_password", "value": BMC_PASSWORD}
+    ]
+    error = ironic_exceptions.BadRequest(f"Invalid patch {json.dumps(patch)}")
+
+    reason = _enroll_with_bmc_password(mocker, update_ironic_node=error)
+
+    _assert_no_password(reason)
+    assert reason.startswith("enroll: failed to update Ironic node node-123")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [f"raw {BMC_PASSWORD}", f"login failed for {OLD_BMC_PASSWORD}"]
+    + [f"encoded {form} here" for form in _password_forms(BMC_PASSWORD)],
+)
+@pytest.mark.parametrize("failing", ["make_manageable", "do_destructive_enroll"])
+def test_other_failures_scrub_bmc_passwords_from_reason(mocker, failing, message):
+    reason = _enroll_with_bmc_password(mocker, **{failing: RuntimeError(message)})
+
+    _assert_no_password(reason)
+    assert enroll_server.REDACTED in reason
+
+
+def test_password_straddling_truncation_point_is_scrubbed():
+    # Without scrubbing first, the password would be cut at the 200 char limit,
+    # leaving a prefix that no longer matches the full password.
+    prefix = "x" * (
+        enroll_server.MAINTENANCE_REASON_MAX_LENGTH
+        - len(enroll_server.MAINTENANCE_REASON_PREFIX)
+        - 3
+    )
+    reason = enroll_server.maintenance_reason(
+        RuntimeError(prefix + BMC_PASSWORD), [BMC_PASSWORD]
+    )
+
+    assert BMC_PASSWORD[:3] not in reason[len(prefix) :]
+    assert reason.endswith(enroll_server.REDACTED[:3])
+
+
+def test_maintenance_reason_ignores_empty_secrets():
+    reason = enroll_server.maintenance_reason(RuntimeError("boom"), [None, ""])
+
+    assert reason == "enroll: boom"
