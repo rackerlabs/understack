@@ -1,0 +1,47 @@
+# How a site turns GitOps intent plus Nautobot data into Neutron resources.
+# Render with: make docs-diagrams
+direction: right
+
+classes: {
+  openstack: {style: {fill: "#fed7aa"; stroke: "#ea580c"}}
+  understack: {style: {fill: "#bbf7d0"; stroke: "#16a34a"}}
+  store: {shape: cylinder; style: {fill: "#e9d5ff"; stroke: "#9333ea"}}
+  external: {style: {fill: "#e2e8f0"; stroke: "#64748b"}}
+  cr: {shape: page; style: {fill: "#fef9c3"; stroke: "#ca8a04"}}
+}
+
+git: Deploy repository {class: external}
+
+crs: Site cluster CRs {
+  pool: NeutronSubnetPool\n(name, address scope,\nprefix lengths, prefix_refs) {class: cr}
+  range: NeutronSegmentRange\n(physnet, min, max) {class: cr}
+}
+
+nautobot: Nautobot {
+  class: store
+}
+
+osync: openstack-sync\n(shell-operator hooks,\non CR change + hourly) {class: understack}
+
+neutron: Neutron {
+  scope: address scope {class: openstack}
+  pool: subnet pool {class: openstack}
+  range: VLAN segment range {class: openstack}
+  vxlan: VXLAN segment range {class: openstack}
+  scope -> pool
+}
+
+git -> crs: ArgoCD
+crs.pool -> osync
+crs.range -> osync
+nautobot -> osync: "prefix CIDRs by UUID,\nchecked against location,\nstatus, type, tags"
+nautobot -> crs.range: "rack VLAN group\n(target, not yet automated)" {style.stroke-dash: 4}
+osync -> neutron.scope: create or adopt
+osync -> neutron.pool: create or update
+osync -> neutron.range: find, adopt or create\n(never deleted)
+osync -> crs: status: Synced / Failed
+
+postdeploy: neutron-post-deploy Job\n(ArgoCD PostSync) {class: understack}
+git -> postdeploy: ArgoCD sync of Neutron
+nautobot -> postdeploy: "UCVNI group for\nthe site's region"
+postdeploy -> neutron.vxlan: create or verify
