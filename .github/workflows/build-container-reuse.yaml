@@ -40,10 +40,15 @@ on:
         type: string
         default: "."
         description: 'directory which the prebuild_script will run'
+      build:
+        required: false
+        type: boolean
+        default: true
+        description: 'Build the image; false skips it (closed PR cleanup still runs)'
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    if: inputs.build && (github.event_name != 'pull_request' || github.event.action != 'closed')
     runs-on: ubuntu-latest
 
     permissions:
@@ -98,6 +103,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           target: ${{ inputs.target }}
+          # Start from the layers of the last main build. Only main writes
+          # them, so a pull request can't change what other builds reuse.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/${{ inputs.container_name }}:buildcache
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/{0}/{1}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true', github.repository, inputs.container_name) || '' }}
 
   clean:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'

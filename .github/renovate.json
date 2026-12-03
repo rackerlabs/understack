@@ -48,6 +48,17 @@
       "commitMessageTopic": "MariaDB Operator"
     },
     {
+      "description": "The OpenStack images are built on airshipit images pinned by digest. Group the digest updates, and leave release changes (2026.1 -> 2026.2) to a human since the forks move with them",
+      "matchPackageNames": ["quay.io/airshipit/**"],
+      "groupName": "airshipit OpenStack images",
+      "commitMessageTopic": "airshipit OpenStack images"
+    },
+    {
+      "matchPackageNames": ["quay.io/airshipit/**"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    },
+    {
       "enabled": false,
       "matchPackageNames": ["python", "actions/python-versions"],
       "matchUpdateTypes": ["major", "minor"]
