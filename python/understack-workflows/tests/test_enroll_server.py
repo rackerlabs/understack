@@ -1,11 +1,14 @@
 import argparse
+import json
 import secrets
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 from unittest.mock import call
+from urllib.parse import quote
 
 import pytest
+from ironicclient import exc as ironic_exc
 from ironicclient.common.apiclient import exceptions as ironic_exceptions
 from ironicclient.v1.node import Node
 
@@ -135,7 +138,9 @@ def make_ironic_client(
         runbook_ids = {}
 
     created_node = SimpleNamespace(
+        maintenance=False,
         uuid=node_uuid,
+        name=node_name,
         provision_state="enroll",
         driver=driver,
         inspect_interface="idrac-redfish",
@@ -242,6 +247,7 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
         raid_configure=True,
         old_password="old-password",
         external_cmdb_id="cmdb-1",
+        post_inspection_runbooks=[],
     )
 
     set_bmc_password.assert_called_once_with(
@@ -343,7 +349,14 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
         {"op": "add", "path": "/boot_interface", "value": "http-ipxe"}
     ]
     expected_agent = [{"op": "add", "path": "/inspect_interface", "value": "agent"}]
-    assert fake_ironic.node.update.call_args_list == [
+    initial_update = fake_ironic.node.update.call_args_list[0]
+    assert initial_update.args[0] == created_node.uuid
+    assert {
+        "op": "add",
+        "path": "/name",
+        "value": "Dell-ABC123",
+    } in initial_update.args[1]
+    assert fake_ironic.node.update.call_args_list[1:] == [
         call(created_node.uuid, expected_reset),  # OOB inspect prep
         call(created_node.uuid, expected_ipxe_boot),
         call(created_node.uuid, expected_agent),
@@ -355,7 +368,9 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
 def test_enrol_existing_failed_node_recovers_and_updates(mocker):
     device_info = make_device_info()
     existing_node = SimpleNamespace(
+        maintenance=False,
         uuid="node-999",
+        name="Dell-ABC123",
         provision_state="inspect failed",
         driver="idrac",
         inspect_interface="idrac-redfish",
@@ -397,6 +412,7 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
         raid_configure=False,
         old_password=None,
         external_cmdb_id="cmdb-1",
+        post_inspection_runbooks=[],
     )
 
     fake_ironic.node.create.assert_not_called()
@@ -600,17 +616,21 @@ def test_get_lldp_connected_interfaces_absent_from_lldp():
     assert result == []
 
 
-@pytest.mark.parametrize("runbooks", [None, [], ["first", "second"]])
+@pytest.mark.parametrize("runbooks", [[], ["first", "second"]])
 def test_post_inspection_runbook_order(mocker, runbooks):
-    node = SimpleNamespace(uuid="node-123")
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
     bmc = make_bmc(mocker)
     mocker.patch.object(enroll_server, "bmc_for_ip_address", return_value=bmc)
     mocker.patch.object(
         enroll_server, "initialize_bmc", return_value=make_device_info()
     )
-    mocker.patch.object(
-        enroll_server.ironic_node, "create_or_update", return_value=node
-    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
     mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
     mocker.patch.object(
         enroll_server.ironic_node, "get_node_inventory", return_value={}
@@ -629,6 +649,7 @@ def test_post_inspection_runbook_order(mocker, runbooks):
         firmware_update=True,
         raid_configure=True,
         old_password=None,
+        external_cmdb_id=None,
         post_inspection_runbooks=runbooks,
     )
 
@@ -638,7 +659,7 @@ def test_post_inspection_runbook_order(mocker, runbooks):
         call.update_dell_bios_settings(bmc, pxe_interface="NIC.1"),
     ]
     expected.extend(
-        call.run_post_inspection_runbook(node, runbook) for runbook in runbooks or []
+        call.run_post_inspection_runbook(node, runbook) for runbook in runbooks
     )
     expected.extend(
         [
@@ -731,14 +752,24 @@ def test_post_inspection_runbooks_reject_invalid_cli(value):
 
 
 def test_post_inspection_runbooks_stop_on_failure(mocker):
-    node = SimpleNamespace(uuid="node-123")
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="clean failed"),
+    )
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
     mocker.patch.object(enroll_server, "bmc_for_ip_address")
     mocker.patch.object(
         enroll_server, "initialize_bmc", return_value=make_device_info()
     )
-    mocker.patch.object(
-        enroll_server.ironic_node, "create_or_update", return_value=node
-    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
     mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
     mocker.patch.object(
         enroll_server.ironic_node, "get_node_inventory", return_value={}
@@ -763,10 +794,12 @@ def test_post_inspection_runbooks_stop_on_failure(mocker):
             firmware_update=True,
             raid_configure=True,
             old_password=None,
+            external_cmdb_id=None,
             post_inspection_runbooks=["first", "second"],
         )
 
     runbook.assert_called_once_with(node, "first")
+    maintenance.assert_called_once_with(node, "enroll: clean failed")
     raid.assert_not_called()
     firmware.assert_not_called()
     transition.assert_not_called()
@@ -793,3 +826,416 @@ def test_main_emits_node_uuid_only_after_success(mocker, tmp_path):
     with pytest.raises(RuntimeError, match="enrollment failed"):
         enroll_server.main()
     assert not output.exists()
+
+
+@pytest.mark.parametrize("state", ["active", "available"])
+def test_enroll_refuses_ineligible_node_without_maintenance(mocker, state):
+    node = SimpleNamespace(maintenance=False, uuid="node-123", provision_state=state)
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    update = mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    manageable = mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+
+    with pytest.raises(Exception, match="Re-enroll cannot proceed"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    maintenance.assert_not_called()
+    update.assert_not_called()
+    manageable.assert_not_called()
+
+
+def test_manageable_failure_records_reason_and_preserves_error(mocker):
+    node = SimpleNamespace(maintenance=False, uuid="node-123", provision_state="enroll")
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(
+        enroll_server.ironic_node, "make_manageable", side_effect=RuntimeError("failed")
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="enroll"),
+    )
+
+    with pytest.raises(RuntimeError, match="failed"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+    maintenance.assert_called_once_with(node, "enroll: failed")
+
+
+def test_update_failure_records_reason_and_stops_enrollment(mocker):
+    node = SimpleNamespace(
+        maintenance=False, uuid="node-123", provision_state="manageable"
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "update_ironic_node",
+        side_effect=RuntimeError("update failed"),
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="manageable"),
+    )
+    destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
+
+    with pytest.raises(enroll_server.NodeUpdateError) as excinfo:
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    # The original error is kept for the logs, but only a generic reason is
+    # recorded on the node.
+    assert str(excinfo.value.__cause__) == "update failed"
+    maintenance.assert_called_once_with(
+        node,
+        "enroll: failed to update Ironic node node-123 attributes (RuntimeError), "
+        "see workflow logs",
+    )
+    destructive_enroll.assert_not_called()
+
+
+def test_maintenance_failure_does_not_hide_enrollment_error(mocker):
+    node = SimpleNamespace(maintenance=False, uuid="node-123", provision_state="enroll")
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(
+        enroll_server.ironic_node, "make_manageable", side_effect=ValueError("original")
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "set_maintenance",
+        side_effect=RuntimeError("API error"),
+    )
+
+    with pytest.raises(ValueError, match="original"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+
+def test_maintenance_reason_is_prefixed_and_truncated():
+    reason = enroll_server.maintenance_reason(RuntimeError("x" * 500))
+
+    assert reason.startswith("enroll: x")
+    assert len(reason) == 200
+
+
+def test_maintenance_reason_without_message_uses_exception_type():
+    assert enroll_server.maintenance_reason(RuntimeError()) == (
+        "enroll: failed with RuntimeError"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_order"),
+    [
+        ("enroll", ["update_ironic_node", "make_manageable"]),
+        ("inspect failed", ["make_manageable", "update_ironic_node"]),
+        ("clean failed", ["make_manageable", "update_ironic_node"]),
+        ("manageable", ["make_manageable", "update_ironic_node"]),
+    ],
+)
+def test_enroll_orders_update_and_manage_by_state(mocker, state, expected_order):
+    node = SimpleNamespace(
+        maintenance=False, uuid="node-123", name="Dell-ABC123", provision_state=state
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    order = MagicMock()
+    mocker.patch.object(
+        enroll_server.ironic_node, "make_manageable", order.make_manageable
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node, "update_ironic_node", order.update_ironic_node
+    )
+    mocker.patch.object(
+        enroll_server, "do_destructive_enroll", order.do_destructive_enroll
+    )
+
+    enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    assert [c[0] for c in order.mock_calls] == [
+        *expected_order,
+        "do_destructive_enroll",
+    ]
+
+
+@pytest.mark.parametrize("state", ["enroll", "clean failed", "manageable"])
+def test_enroll_clears_maintenance_before_touching_node(mocker, state):
+    node = SimpleNamespace(
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state=state,
+        maintenance=True,
+        maintenance_reason="enroll: previous failure",
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    order = MagicMock()
+    for name in ("clear_maintenance", "make_manageable", "update_ironic_node"):
+        mocker.patch.object(enroll_server.ironic_node, name, getattr(order, name))
+    mocker.patch.object(
+        enroll_server, "do_destructive_enroll", order.do_destructive_enroll
+    )
+
+    enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    assert order.mock_calls[0] == call.clear_maintenance(node)
+    assert [c[0] for c in order.mock_calls].count("clear_maintenance") == 1
+
+
+@pytest.mark.parametrize("reason", ["operator: bad DIMM", "", None])
+def test_enroll_refuses_node_in_someone_elses_maintenance(mocker, reason):
+    node = SimpleNamespace(
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+        maintenance=True,
+        maintenance_reason=reason,
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    clear = mocker.patch.object(enroll_server.ironic_node, "clear_maintenance")
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    update = mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    manageable = mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
+
+    with pytest.raises(Exception, match="should clear maintenance mode"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    clear.assert_not_called()
+    maintenance.assert_not_called()
+    update.assert_not_called()
+    manageable.assert_not_called()
+    destructive_enroll.assert_not_called()
+
+
+def test_enroll_does_not_clear_maintenance_when_not_set(mocker):
+    node = SimpleNamespace(
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+        maintenance=False,
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(enroll_server, "do_destructive_enroll")
+    clear = mocker.patch.object(enroll_server.ironic_node, "clear_maintenance")
+
+    enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    clear.assert_not_called()
+
+
+def _enroll_timing_out_in_provide(mocker, state_after_timeout):
+    """Run enroll where the final "provide" wait times out.
+
+    Exercises the real transition() and refresh() against a fake Ironic whose
+    wait_for_node_provision_state raises like ironicclient does on timeout.
+    """
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    client = mocker.patch.object(enroll_server.ironic_node, "IronicClient").return_value
+    client.wait_for_node_provision_state.side_effect = (
+        ironic_exc.StateTransitionTimeout("timed out waiting for available")
+    )
+    client.get_node.return_value = SimpleNamespace(
+        uuid=node.uuid, provision_state=state_after_timeout
+    )
+    mocker.patch.object(
+        enroll_server,
+        "do_destructive_enroll",
+        side_effect=lambda *args: enroll_server.ironic_node.transition(
+            cast(Node, node), target_state="provide", expected_state="available"
+        ),
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(ironic_exc.StateTransitionTimeout):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    client.get_node.assert_called_once_with(node.uuid, fields=["provision_state"])
+    return node, maintenance
+
+
+@pytest.mark.parametrize("state", ["clean wait", "cleaning"])
+def test_timeout_while_still_in_progress_does_not_set_maintenance(mocker, state):
+    _, maintenance = _enroll_timing_out_in_provide(mocker, state)
+
+    maintenance.assert_not_called()
+
+
+def test_timeout_after_cleaning_failed_sets_maintenance(mocker):
+    node, maintenance = _enroll_timing_out_in_provide(mocker, "clean failed")
+
+    maintenance.assert_called_once_with(node, "enroll: timed out waiting for available")
+
+
+def test_refresh_failure_skips_maintenance_and_preserves_error(mocker):
+    node = SimpleNamespace(
+        maintenance=False, uuid="node-123", provision_state="manageable"
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(
+        enroll_server, "do_destructive_enroll", side_effect=ValueError("original")
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node, "refresh", side_effect=RuntimeError("API error")
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(ValueError, match="original"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    maintenance.assert_not_called()
+
+
+# Characters that JSON, repr and URL encoding all escape differently.
+BMC_PASSWORD = "n3w\"P\\a$s w/rd'&é"
+OLD_BMC_PASSWORD = "old-Secret-123"
+
+
+def _password_forms(password):
+    """Ways the password could appear in an error message."""
+    return {
+        password,
+        json.dumps(password)[1:-1],
+        json.dumps(password, ensure_ascii=False)[1:-1],
+        repr(password)[1:-1],
+        quote(password, safe=""),
+    }
+
+
+def _enroll_with_bmc_password(mocker, **failure):
+    """Run enroll with a real BMC password and return the recorded reason."""
+    node = SimpleNamespace(maintenance=False, uuid="node-123", provision_state="enroll")
+    bmc = make_bmc(mocker)
+    bmc.password = BMC_PASSWORD
+    mocker.patch.object(enroll_server, "bmc_for_ip_address", return_value=bmc)
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="manageable"),
+    )
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server, "do_destructive_enroll")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    for name, exc in failure.items():
+        target = (
+            enroll_server
+            if name == "do_destructive_enroll"
+            else enroll_server.ironic_node
+        )
+        mocker.patch.object(target, name, side_effect=exc)
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        enroll_server.enroll("10.0.0.10", False, False, OLD_BMC_PASSWORD, None, [])
+
+    maintenance.assert_called_once()
+    return maintenance.call_args.args[1]
+
+
+def _assert_no_password(reason):
+    for password in (BMC_PASSWORD, OLD_BMC_PASSWORD):
+        for form in _password_forms(password):
+            assert form not in reason
+
+
+def test_update_failure_echoing_patch_does_not_leak_password(mocker):
+    # As if Ironic rejected the patch and echoed it back in the error.
+    patch = [
+        {"op": "add", "path": "/driver_info/redfish_password", "value": BMC_PASSWORD}
+    ]
+    error = ironic_exceptions.BadRequest(f"Invalid patch {json.dumps(patch)}")
+
+    reason = _enroll_with_bmc_password(mocker, update_ironic_node=error)
+
+    _assert_no_password(reason)
+    assert reason.startswith("enroll: failed to update Ironic node node-123")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [f"raw {BMC_PASSWORD}", f"login failed for {OLD_BMC_PASSWORD}"]
+    + [f"encoded {form} here" for form in _password_forms(BMC_PASSWORD)],
+)
+@pytest.mark.parametrize("failing", ["make_manageable", "do_destructive_enroll"])
+def test_other_failures_scrub_bmc_passwords_from_reason(mocker, failing, message):
+    reason = _enroll_with_bmc_password(mocker, **{failing: RuntimeError(message)})
+
+    _assert_no_password(reason)
+    assert enroll_server.REDACTED in reason
+
+
+def test_password_straddling_truncation_point_is_scrubbed():
+    # Without scrubbing first, the password would be cut at the 200 char limit,
+    # leaving a prefix that no longer matches the full password.
+    prefix = "x" * (
+        enroll_server.MAINTENANCE_REASON_MAX_LENGTH
+        - len(enroll_server.MAINTENANCE_REASON_PREFIX)
+        - 3
+    )
+    reason = enroll_server.maintenance_reason(
+        RuntimeError(prefix + BMC_PASSWORD), [BMC_PASSWORD]
+    )
+
+    assert BMC_PASSWORD[:3] not in reason[len(prefix) :]
+    assert reason.endswith(enroll_server.REDACTED[:3])
+
+
+def test_maintenance_reason_ignores_empty_secrets():
+    reason = enroll_server.maintenance_reason(RuntimeError("boom"), [None, ""])
+
+    assert reason == "enroll: boom"
