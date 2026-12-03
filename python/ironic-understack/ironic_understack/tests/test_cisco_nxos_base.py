@@ -141,7 +141,7 @@ def test_url(node, address, expected):
         42,
         "ftp://192.0.2.20",
         "https://192.0.2.20:notaport",
-        "https://svc:example-pw@192.0.2.20",
+        "https://svc:example-pw@192.0.2.20",  # trufflehog:ignore
         "https://192.0.2.20/ins?x=1",
         "https://192.0.2.20/ins#frag",
     ],
