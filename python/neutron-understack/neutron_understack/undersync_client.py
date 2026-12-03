@@ -19,7 +19,7 @@ class Undersync:
     def __init__(
         self,
         api_url: str | None = None,
-        timeout: int = 90,
+        timeout: int = 180,
     ) -> None:
         self.url = "http://undersync.undersync.svc.cluster.local:8080"
         self.api_url = api_url or self.url
