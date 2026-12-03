@@ -38,7 +38,7 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: ks-user-baremetal
-        image: ghcr.io/rackerlabs/understack/openstack-client:2026.1
+        image: ghcr.io/rackerlabs/understack/openstack-client:2026.2
         imagePullPolicy: Always
         command:
         - /bin/bash

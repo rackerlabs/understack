@@ -7,11 +7,11 @@ images:
     # these are common across all these OpenStack Helm installations
     dep_check: "quay.io/airshipit/kubernetes-entrypoint:latest-ubuntu_noble"
     bootstrap: "ghcr.io/rackerlabs/understack/ansible:latest"
-    db_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    db_drop: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    ks_user: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    ks_service: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    ks_endpoints: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
+    db_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    db_drop: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    ks_user: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    ks_service: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    ks_endpoints: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
 
     # keystone
     keystone_api: "ghcr.io/rackerlabs/understack/keystone:2026.1"
@@ -21,8 +21,8 @@ images:
     keystone_domain_manage: "ghcr.io/rackerlabs/understack/keystone:2026.1"
     keystone_fernet_rotate: "ghcr.io/rackerlabs/understack/keystone:2026.1"
     keystone_fernet_setup: "ghcr.io/rackerlabs/understack/keystone:2026.1"
-    keystone_credential_cleanup: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    identity_controller: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
+    keystone_credential_cleanup: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    identity_controller: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
 
     # ironic
     ironic_api: "ghcr.io/rackerlabs/understack/ironic:2026.2"
@@ -33,8 +33,8 @@ images:
     ironic_db_sync: "ghcr.io/rackerlabs/understack/ironic:2026.2"
     ironic_pxe_http: "docker.io/nginx:1.29.8"
     # these want curl which apparently is in the openstack-client image
-    ironic_manage_cleaning_network: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    ironic_retrive_swift_config: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
+    ironic_manage_cleaning_network: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    ironic_retrive_swift_config: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
 
     # neutron
     neutron_db_sync: "ghcr.io/rackerlabs/understack/neutron:2026.1"
@@ -74,7 +74,7 @@ images:
     nova_spiceproxy_assets: "ghcr.io/rackerlabs/understack/nova:2026.1"
     nova_serialproxy: "ghcr.io/rackerlabs/understack/nova:2026.1"
     nova_archive_deleted_rows: "ghcr.io/rackerlabs/understack/nova:2026.1"
-    nova_cell_setup_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
+    nova_cell_setup_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
     nova_service_cleaner: "docker.io/openstackhelm/ceph-config-helper:latest-ubuntu_jammy"
 
     # placement
@@ -124,6 +124,6 @@ images:
     octavia_housekeeping: "ghcr.io/rackerlabs/understack/octavia:2026.1"
     octavia_health_manager: "ghcr.io/rackerlabs/understack/octavia:2026.1"
     octavia_driver_agent: "ghcr.io/rackerlabs/understack/octavia:2026.1"
-    octavia_health_manager_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
-    octavia_worker_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.1"
+    octavia_health_manager_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+    octavia_worker_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
 ...

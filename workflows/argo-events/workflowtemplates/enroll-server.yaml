@@ -158,7 +158,7 @@ spec:
         parameters:
           - name: node_uuid
       container:
-        image: ghcr.io/rackerlabs/understack/openstack-client:2026.1
+        image: ghcr.io/rackerlabs/understack/openstack-client:2026.2
         command:
           - sh
           - -c
