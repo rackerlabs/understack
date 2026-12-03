@@ -246,7 +246,7 @@ Manage node lifecycle workflows by wrapping Argo Workflows.
 #### node enroll-server
 
 ```bash
-understackctl node enroll-server <ip-address> [flags]
+understackctl workflow enroll-server <ip-address> [flags]
 ```
 
 Submit the `enroll-server` Argo workflow for a bare metal node. Requires the `argo` CLI to be installed and a valid kubeconfig.
@@ -260,7 +260,7 @@ Submit the `enroll-server` Argo workflow for a bare metal node. Requires the `ar
 #### node inspect-server
 
 ```bash
-understackctl node inspect-server <node-id> [--log]
+understackctl workflow inspect-server <node-id> [--log]
 ```
 
 Submit the `inspect-server` Argo workflow for a node. Takes a node ID (not an IP address).
