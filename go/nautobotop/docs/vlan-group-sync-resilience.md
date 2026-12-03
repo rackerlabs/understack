@@ -274,20 +274,409 @@ custom metrics. Alertmanager needs a number to watch.
 - `promtool`/lint passes on the rule.
 - Alert fires on a failure that sticks around and clears when the data is fixed.
 
-### 8. Apply per-item handling to the rest of the sync services
+### 8. Apply per-item handling to the remaining flat sync services
 
-**Labels:** `area/nautobotop`, `kind/enhancement`, `good-first-issue`
 **Depends on:** #3, #4
 
-**Background.** #3 shows the pattern on vlan groups; the same stop-on-first-error loop is
-in the other 17 services.
+**Background.** #3 shows the pattern on vlan groups. The tasks below apply the same
+`syncItems` helper to every remaining flat-list `SyncAll`. Each one is self-contained
+and can be picked up independently. See `vlanGroup.go` / `vlanGroup_test.go` as the
+reference implementation.
 
-**Scope.** Apply the #2 helper + #1 sorting to each remaining `SyncAll`: `cluster`,
-`clusterGroup`, `clusterType`, `device`, `devicetype`, `location`, `locationtype`,
-`namespace`, `prefix`, `rack`, `rackGroup`, `rir`, `role`, `tenant`, `tenantGroup`,
-`vlan`, and `admin/permissionGroup`. Can be split into smaller PRs by dependency tier.
+**Acceptance criteria (all tasks below).**
+- Carries on past per-item data errors (Nautobot 4xx); stops on infra errors.
+- `deleteObsolete*` still runs after the apply loop even when some items failed.
+- Per-item failures are reported via `client.AddReport` and returned as `PartialSyncError`.
+- A one-bad-item test covers the happy path and the single-failure case.
+
+---
+
+#### 8a. `cluster` — `internal/nautobot/sync/cluster.go`
+
+- [x] Wrap loop in `applyClusters(ctx, clusters, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8b. `clusterGroup` — `internal/nautobot/sync/clusterGroup.go`
+
+- [x] Wrap loop in `applyClusterGroups(ctx, clusterGroups, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8c. `clusterType` — `internal/nautobot/sync/clusterType.go`
+
+- [x] Wrap loop in `applyClusterTypes(ctx, clusterTypes, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8d. `device` — `internal/nautobot/sync/device.go`
+
+- [x] Wrap loop in `applyDevices(ctx, devices, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8e. `devicetype` — `internal/nautobot/sync/devicetype.go`
+
+- [x] Wrap loop in `applyDeviceTypes(ctx, deviceTypes, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8f. `namespace` — `internal/nautobot/sync/namespace.go`
+
+- [x] Wrap loop in `applyNamespaces(ctx, namespaces, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8g. `prefix` — `internal/nautobot/sync/prefix.go`
+
+- [x] Wrap loop in `applyPrefixes(ctx, prefixes, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8h. `rack` — `internal/nautobot/sync/rack.go`
+
+- [x] Wrap loop in `applyRacks(ctx, racks, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8i. `rir` — `internal/nautobot/sync/rir.go`
+
+- [x] Wrap loop in `applyRirs(ctx, rirs, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8j. `role` — `internal/nautobot/sync/role.go`
+
+- [x] Wrap loop in `applyRoles(ctx, roles, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8k. `tenant` — `internal/nautobot/sync/tenant.go`
+
+- [x] Wrap loop in `applyTenants(ctx, tenants, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8l. `tenantGroup` — `internal/nautobot/sync/tenantGroup.go`
+
+- [x] Wrap loop in `applyTenantGroups(ctx, tenantGroups, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8m. `vlan` — `internal/nautobot/sync/vlan.go`
+
+- [x] Wrap loop in `applyVlans(ctx, vlans, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+#### 8n. `admin/permissionGroup` — `internal/nautobot/sync/admin/permissionGroup.go`
+
+- [x] Wrap loop in `applyPermissionGroups(ctx, perms, syncOne, prune)`.
+- [x] Replace manual for-loop with `syncItems`.
+- [x] Add unit test.
+
+---
+
+### 9. Apply per-item handling to the recursive sync services
+
+**Depends on:** #3, #4
+
+**Background.** Three services sync tree-shaped data (parent → children) via recursion.
+The `syncItems` helper works on flat slices; these need a small adaptation to collect
+failures across recursive calls without breaking the parent-before-child ordering.
+
+**Acceptance criteria (all tasks below).**
+- Same as §8: carries on past data errors, stops on infra errors, prune still runs,
+  per-item failures reported, one-bad-item test.
+- Parent nodes that succeed are applied even when a child fails.
+
+#### 9a. `location` — `internal/nautobot/sync/location.go`
+
+- [x] Collect errors from `syncLocationRecursive` calls instead of returning on first.
+- [x] Propagate `PartialSyncError` up through `SyncAll`.
+- [x] Add unit test covering a failing child location with a succeeding sibling.
+
+#### 9b. `locationtype` — `internal/nautobot/sync/locationtype.go`
+
+- [x] Collect errors from `syncLocationTypeRecursive` calls instead of returning on first.
+- [x] Propagate `PartialSyncError` up through `SyncAll`.
+- [x] Add unit test.
+
+#### 9c. `rackGroup` — `internal/nautobot/sync/rackGroup.go`
+
+- [x] Collect errors from `syncRackGroupRecursive` calls instead of returning on first.
+- [x] Propagate `PartialSyncError` up through `SyncAll`.
+- [x] Add unit test.
+
+## Follow-up task map (review findings)
+
+Review of the first implementation found correctness gaps and an oversized test suite.
+Do tasks 10–13 first (each is a code change with its own focused test), then 14–15
+(the test refactor), so the refactor covers the final behaviour. Task 16 is independent.
+
+The work is split across branches: this PR (`feat/nautobotop-sync-resilience`) carries
+the shared groundwork, the controller, and the vlan/vlanGroup resources; every other
+resource has its own `feat/nautobotop-classify-<resource>` branch built on top of it.
+
+| Task | Status |
+|---|---|
+| 10. Classify errors for every resource | Done (vlan, vlanGroup here; the rest on their resource branches) |
+| 11. Safe pruning after failures | Done on `feat/nautobotop-classify-prefix` |
+| 12. Skip dependents of a partially failed type | Done |
+| 13. Metric lifecycle | Done |
+| 14. Remove repeated per-resource tests | Done in this PR; open on the resource branches |
+| 15. Focused tests | Partial: flat and tree end-to-end tests open |
+| 16. Expose metrics in the Helm chart | Done in the chart; not yet checked on a deployed operator |
+
+### 10. Classify errors at the service boundary for every resource
+
+**Status:** Done.
+
+**Labels:** `area/nautobotop`, `kind/bug`
+**Depends on:** #1, #8, #9
+
+**Background.** `syncerr.Classify` is only called in `internal/nautobot/ipam/vlanGroup.go`
+(create and update). For every other resource a real Nautobot 400/404/409/422 is never
+turned into a `DataError`, so it is handled as an infrastructure error and aborts the
+sync. The per-item handling therefore only works for VLAN groups. The existing tests
+build a `DataError` by hand, which is why they did not catch this.
+
+**Scope.**
+- Add one shared helper for the service layer (create/update/delete) that calls
+  `syncerr.Classify(name, err, resp)`, instead of repeating it per service.
+- Use it in every service that calls the Nautobot API.
 
 **Acceptance criteria.**
-- Every sync service carries on past per-item data errors and stops only on infra errors,
-  like vlanGroup.
-- Each updated service has a one-bad-item test.
+- A 4xx from Nautobot on any resource surfaces as a `DataError`; 401/403/5xx/transport
+  still surface as infrastructure errors.
+- No service returns a raw SDK error from create/update/delete.
+
+- [x] `ipam`: vlan, vlanGroup (this PR)
+- [x] `ipam`: namespace, prefix, rir (resource branches)
+- [x] `dcim`: device, devicetype, location, locationtype, manufacturer, rack, rackGroup
+  (resource branches)
+- [x] `tenancy`: tenant, tenantGroup (resource branches)
+- [x] `virtualization`: cluster, clusterGroup, clusterType (resource branches)
+- [x] `extras`: role (resource branch)
+- [x] `admin`: group, permission (`feat/nautobotop-classify-permissiongroup`, with the
+  permissionGroup sync that uses both)
+- n/a `dcim/status`, `ipam/ucvniGroup`, `ipam/vrf`, `extras/tag`: lookup only, no
+  Create/Update to classify.
+
+**Done.** Create and Update in the services above return `syncerr.Classify(...)` (item =
+the same name the existing report line uses: `Name`, `Prefix` for prefix, `Model` for
+devicetype, `GetName()` for device). `internal/nautobot/classification_test.go` holds a
+shared helper (`assertServiceClassification`) that drives a service call through a real
+`httptest` server and checks 400/422 -> `DataError`, 403 -> infrastructure error, with the
+vlan and vlanGroup cases. Each resource branch adds `classification_<resource>_test.go`
+with its own cases, so the branches do not conflict with each other.
+
+**Not covered here (noted for later).**
+- `Destroy` is not classified: prune ignores its errors today (see #11).
+- "Referenced object not found" lookups in the sync layer (for example a role or status
+  named in the YAML that does not exist in Nautobot) are plain errors, so one such item
+  still aborts the whole resource. These are data errors and should be classified too.
+- Some references fail silently instead: `buildVlanGroupReference` returns an empty
+  reference when the group does not exist, so a VLAN is created or updated without its
+  group. #12 covers the case where the group failed to sync this pass, but not a group
+  that is missing for another reason (for example a typo in the YAML).
+
+### 11. Make pruning safe when an apply had failures
+
+**Status:** Done on `feat/nautobotop-classify-prefix` (prefix is not part of this PR).
+
+**Labels:** `area/nautobotop`, `kind/bug`
+**Depends on:** #8, #9
+
+**Background.** Prune runs after the apply loop even when items failed. `prefix` prunes by
+the set of IDs synced this pass (`deleteObsoletePrefixes`), so a prefix whose update was
+rejected is not in the set and is **destroyed**. The item that needs a human fix ends up
+deleted instead. Other resources prune by desired name, which includes failed items, but
+this needs to be checked per resource.
+
+**Scope.**
+- Audit each `deleteObsolete*` for what it treats as "desired".
+- For `prefix`: skip pruning when the apply had failures, or treat failed items as desired.
+- Decide one rule for the rest and apply it consistently.
+
+**Acceptance criteria.**
+- A rejected item is never deleted because it failed.
+- Test: existing prefix with a rejected update is still present after the sync.
+
+- [x] Audit: only `prefix` prunes by "IDs synced this pass". The other 16 resources
+  prune against the full desired list from YAML, which still contains failed items, so
+  a failed item is never treated as obsolete there.
+- [x] `prefix`: skip pruning when the apply had any data failures (`applyPrefixes`).
+- [x] Test: `TestApplyPrefixes_RejectedUpdateIsNotPruned`.
+
+**Done.** Rule: a resource that prunes by "what was synced" must not prune on a pass
+with failures; a resource that prunes by "what is desired" can prune as normal.
+Skipping, rather than adding the failed item's ID to the synced set, also covers
+failures that happen before the existing ID is known (for example a missing status or
+namespace reference). The trade-off is that genuinely obsolete prefixes stay until a
+pass completes cleanly; a warning is logged when prune is skipped.
+
+### 12. Do not run dependents of a partially failed prerequisite
+
+**Status:** Done.
+
+**Labels:** `area/nautobotop`, `kind/bug`
+**Depends on:** #4
+
+**Background.** When a resource type partially fails, the controller moves on and still
+syncs types that depend on it (for example `vlan` after `vlanGroup`, `prefix` after
+`vlan`). They run against missing parents and fail or create inconsistent data. This
+also applies transitively.
+
+**Scope.**
+- Track resource types whose sync failed partially; skip every type that depends on one
+  directly or transitively.
+- Report skipped types in status and log, and do not advance their `SyncHash`.
+
+**Acceptance criteria.**
+- Controller test: a failed `vlanGroup` skips `vlan` and `prefix` (which depends on
+  `vlan`), but not unrelated types such as `device`, `cluster` or `tenant`.
+- Skipped types are retried on the next reconcile.
+
+**Done.** `runResourceSyncs` (`internal/controller/nautobot_controller.go`) records which
+types partially failed and skips any type whose dependency failed or was itself
+skipped; resources run in topological order, so this covers transitive dependents.
+Skipped and partially failed types have their `SyncHash` cleared, so the next reconcile
+retries them even when their data is unchanged. Skipped types are logged and named in
+`Status.Message`, e.g. "sync completed with 1 item failure(s) across 1 resource(s);
+skipped prefix, vlan because a dependency failed". Tests in
+`internal/controller/sync_outcome_test.go` run against the real dependency graph.
+
+### 13. Finish the metric lifecycle
+
+**Status:** Done.
+
+**Labels:** `area/nautobotop`, `kind/bug`
+**Depends on:** #6
+
+**Background.** The gauge series is now removed at count 0, on CR delete and on disable.
+Still open: a series is left behind when a resource is no longer being synced (its
+config ref was removed, or it was skipped by #12), and when the sync aborts on an
+infrastructure error.
+
+**Scope.**
+- Decide the intended value for skipped and aborted resources, and make the gauge and
+  `Status.SyncItemFailures` agree with it.
+- Remove series for resources no longer in the CR.
+
+**Acceptance criteria.**
+- Controller tests assert the series after: recovery, resource removed, skipped, abort.
+
+**Done.** The gauge is published from `Status.SyncItemFailures` on every reconcile exit
+(`publishSyncItemFailures`), so the two always agree and the gauge is restored after an
+operator restart. Values:
+
+| Case | Gauge and `Status.SyncItemFailures` |
+|---|---|
+| Synced cleanly | Cleared |
+| Partial failure | Number of rejected items |
+| Not configured (no ConfigMap refs, or no data) | Cleared |
+| Skipped because a dependency failed (#12) | Last known count |
+| Not reached because the pass aborted on an infrastructure error | Last known count |
+| Resource type the operator no longer syncs | Dropped |
+| CR deleted or disabled | All of the CR's series removed |
+
+A resource that was not attempted keeps its last known count, because clearing it would
+look like a recovery and resolve its alert while the data is still broken. Tests:
+`TestSyncItemFailuresLifecycle` and `TestPublishSyncItemFailures_RestoresGaugeAfterRestart`
+in `sync_outcome_test.go`, and an envtest `Reconcile` case for a resource whose ConfigMap
+ref was removed.
+
+### 14. Concentrate generic coverage in `SyncItems`; replace per-resource copies
+
+**Status:** Done in this PR; open on the resource branches.
+
+**Labels:** `area/nautobotop`, `kind/test`
+**Depends on:** #10, #11
+
+**Background.** The branch adds about 2,200 lines of tests. Most `apply*` tests repeat the
+same three cases (one data error continues, one infra error aborts, all succeed) against
+injected callbacks.
+
+**Scope.**
+- Keep the generic continue/abort/all-succeed cases in the `SyncItems` tests only.
+- Replace the per-resource copies with one table-driven smoke harness (one row per
+  resource) if each resource still needs a smoke test.
+- Delete the duplicated tests.
+
+**Acceptance criteria.**
+- No resource test file repeats the three generic cases.
+- Net test line count drops substantially with no loss of the paths listed in #15.
+
+- [x] This PR: the vlan copies are removed; vlanGroup keeps only the `n11-21-network`
+  case (prune still runs, report line written) and the infra-abort case (prune does not
+  run), which test vlanGroup's own glue.
+- [ ] Resource branches: each still carries its own copy of the three cases (about
+  1,700 lines in total). Trim each to what is specific to that resource before it is
+  pushed.
+
+### 15. Add the focused tests that are genuinely different
+
+**Status:** Partial.
+
+**Labels:** `area/nautobotop`, `kind/test`
+**Depends on:** #10, #11, #12, #13
+
+**Scope.**
+- One real HTTP test (`httptest` server) through a service call to prove classification
+  of a real 4xx vs 5xx.
+- One flat resource end to end.
+- One recursive tree end to end (failed parent skips its children, healthy tree syncs).
+- Prefix pruning special case from #11.
+- Controller tests: dependency skipping (#12), hash handling, status message and report,
+  gauge lifecycle (#13).
+
+**Acceptance criteria.**
+- Each test fails if the matching behaviour is removed.
+
+- [x] Real HTTP classification test (#10).
+- [ ] One flat resource end to end: vlanGroup `SyncAll` against a fake Nautobot over
+  real HTTP, in this PR.
+- [ ] One recursive tree end to end: on the location branch.
+- [x] Prefix pruning (#11), on the prefix branch.
+- [x] Controller tests: dependency skipping, hash handling, status message and gauge
+  lifecycle. Checked that the #12 and #13 tests fail when the behaviour is removed.
+
+### 16. Expose metrics in the Helm chart
+
+**Status:** Done in the chart; not yet checked on a deployed operator.
+
+**Labels:** `area/nautobotop`, `kind/bug`, `area/charts`
+**Depends on:** #6, #7
+
+**Background.** `--metrics-bind-address` defaults to `0` (off), and the chart passes no
+args and declares no metrics port or Service. So the gauge and the alert from #6 and #7
+get no data in a deployed operator.
+
+**Scope.**
+- Add chart values for container `args` and a metrics `containerPort`.
+- Add a metrics Service or PodMonitor so Prometheus can scrape it.
+
+**Acceptance criteria.**
+- With `prometheus.enabled`, the metric is scraped and `NautobotopSyncItemFailures` can
+  fire on a deployed operator.
+
+**Done.** Same setup as the kustomize config in `config/default` and
+`config/prometheus`. Metrics are on when `metrics.enabled` or `prometheus.enabled` is
+set; by default nothing changes. When on:
+
+- the operator gets `--metrics-bind-address=:<metrics.port>` (8443) and
+  `--metrics-secure=<metrics.secure>` (true), and a `metrics` container port;
+- a `<fullname>-metrics` Service exposes the port;
+- with `metrics.secure`, a ClusterRole and binding let the operator create
+  TokenReviews and SubjectAccessReviews to check the caller's token;
+- with `prometheus.enabled`, a ServiceMonitor scrapes over HTTPS with Prometheus's
+  service-account token and skips certificate verification (the operator's certificate
+  is self-signed).
+
+Prometheus's service account must be allowed to GET `/metrics`; kube-prometheus-stack's
+Prometheus ClusterRole already grants this, and that stack selects every ServiceMonitor
+and PrometheusRule in the cluster. `helm lint` passes, and `helm template` renders the
+expected objects for the default, `prometheus.enabled` and `metrics.secure: false`
+setups; the default output is unchanged. To deploy it, set `prometheus.enabled: true` in
+the deploy repo's `nautobotop/values.yaml`.

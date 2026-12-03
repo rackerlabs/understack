@@ -173,3 +173,42 @@ nodeSelector: {}
 tolerations: []
 
 affinity: {}
+
+# -- Operator metrics endpoint, which serves nautobotop_sync_item_failures.
+# Metrics are also turned on whenever prometheus.enabled is true, because the
+# PrometheusRule alert needs them. A "<fullname>-metrics" Service exposes them.
+metrics:
+  # -- Serve metrics even when prometheus.enabled is false.
+  enabled: false
+  # -- Port the metrics endpoint listens on.
+  port: 8443
+  # -- Serve over HTTPS and only answer callers whose token is allowed to GET
+  # /metrics (checked with a TokenReview and a SubjectAccessReview). The
+  # operator uses a self-signed certificate. Set to false for plain HTTP with
+  # no authentication.
+  secure: true
+
+# -- Prometheus integration.
+# When prometheus.enabled is true a ServiceMonitor scrapes the operator's
+# metrics and a PrometheusRule fires an alert when one or more Nautobot sync
+# items have been failing for longer than one sync interval. The alert
+# resolves automatically when the data is fixed and the next reconcile removes
+# the failure series.
+prometheus:
+  # -- Create a ServiceMonitor and a PrometheusRule. Requires
+  # prometheus-operator (or compatible CRDs) to be installed in the cluster;
+  # if it is not present, set to false. With metrics.secure, Prometheus's
+  # service account must be allowed to GET /metrics (kube-prometheus-stack's
+  # Prometheus ClusterRole is).
+  enabled: false
+  # -- Additional labels to add to the ServiceMonitor and PrometheusRule (e.g.
+  # to match a Prometheus CR's serviceMonitorSelector and ruleSelector).
+  additionalLabels: {}
+  # -- For how long the failure count must be non-zero before the alert fires.
+  # Default is one sync interval (600 s = 10 m).
+  alertForDuration: 10m
+  serviceMonitor:
+    # -- How often Prometheus scrapes the operator's metrics.
+    interval: 60s
+    # -- Timeout for each scrape.
+    scrapeTimeout: 30s
