@@ -812,7 +812,7 @@ class TestCheckSubportsSegmentationId:
         vlan_network_segment,
     ):
         mocker.patch(
-            "neutron_understack.utils.fetch_network_node_trunk_id",
+            "neutron_understack.trunk.fetch_network_node_trunk_id",
             return_value=str(trunk_id),
         )
         mocker.patch(
@@ -839,7 +839,7 @@ class TestCheckSubportsSegmentationId:
         vlan_network_segment,
     ):
         mocker.patch(
-            "neutron_understack.utils.fetch_network_node_trunk_id",
+            "neutron_understack.trunk.fetch_network_node_trunk_id",
             return_value="different-trunk-id",
         )
         find_segment = mocker.patch(
@@ -869,7 +869,7 @@ class TestCheckSubportsSegmentationId:
         vlan_network_segment,
     ):
         mocker.patch(
-            "neutron_understack.utils.fetch_network_node_trunk_id",
+            "neutron_understack.trunk.fetch_network_node_trunk_id",
             return_value="different-trunk-id",
         )
         mocker.patch(

@@ -14,6 +14,7 @@ from oslo_config import cfg
 from oslo_log import log
 
 from neutron_understack import utils
+from neutron_understack.network_node_trunk import fetch_network_node_trunk_id
 
 LOG = log.getLogger(__name__)
 
@@ -228,7 +229,7 @@ class UnderstackTrunkDriver(trunk_base.DriverBase):
         that network's segment uses the same VLAN, so the tag maps to itself,
         and the fabric range need not lie inside the tenant range.
         """
-        if trunk_id == utils.fetch_network_node_trunk_id():
+        if trunk_id == fetch_network_node_trunk_id():
             return
 
         minimum, maximum = cfg.CONF.ml2_understack.default_tenant_vlan_id_range
