@@ -436,6 +436,18 @@ site:
     # renovate: datasource=helm depName=octavia registryUrl=https://tarballs.opendev.org/openstack/openstack-helm
     chartVersion: 2026.2.28+a42c6f41c
 
+  # -- Blazar (Reservation Service)
+  blazar:
+    # -- Enable/disable deploying Blazar
+    # @default -- false
+    enabled: false
+    # -- Sync wave for deployment ordering
+    # @default -- 3
+    wave: 3
+    # -- Chart version for Blazar
+    # renovate: datasource=helm depName=blazar registryUrl=https://tarballs.opendev.org/openstack/openstack-helm
+    chartVersion: 2026.2.28+489aa0033
+
   # -- Horizon (Dashboard)
   horizon:
     # -- Enable/disable deploying Horizon
