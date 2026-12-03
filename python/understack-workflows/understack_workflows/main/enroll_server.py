@@ -29,6 +29,27 @@ ENROLLABLE_STATES = {"clean failed", "inspect failed", "enroll", "manageable"}
 MAINTENANCE_REASON_PREFIX = "enroll: "
 MAINTENANCE_REASON_MAX_LENGTH = 200
 
+# Provision states in which Ironic is still working on the node.  Setting
+# maintenance in these states would stall the operation: Ironic ignores agent
+# heartbeats from a node in maintenance (or aborts cleaning, depending on
+# allow_provisioning_in_maintenance), so e.g. "clean wait" would never complete.
+IN_PROGRESS_STATES = {
+    "adopting",
+    "clean wait",
+    "cleaning",
+    "deleting",
+    "deploying",
+    "inspect wait",
+    "inspecting",
+    "rescue wait",
+    "rescuing",
+    "service wait",
+    "servicing",
+    "unrescuing",
+    "verifying",
+    "wait call-back",
+}
+
 
 def main() -> None:
     """On-board a new baremetal node, or refresh an existing one.
@@ -67,7 +88,8 @@ def main() -> None:
     - Transition the node to the 'available' state (implies cleaning).
 
     - If any step after the node is found or created fails, put the node into
-      maintenance mode with the failure as the reason.
+      maintenance mode with the failure as the reason, unless Ironic is still
+      working on it (e.g. our wait timed out during cleaning).
     """
     helpers.setup_logger()
     args = argument_parser().parse_args()
@@ -147,11 +169,36 @@ def enroll(
         )
         return str(node.uuid)
     except Exception as exc:
-        try:
-            ironic_node.set_maintenance(node, maintenance_reason(exc))
-        except Exception:
-            logger.exception("[node:%s] Failed to set maintenance reason", node.uuid)
+        record_failure(node, exc)
         raise
+
+
+def record_failure(node: Node, exc: Exception) -> None:
+    """Put the node into maintenance with the failure as the reason.
+
+    The failure may just be our own wait timing out while Ironic is still
+    working on the node (e.g. cleaning after "provide" is in "clean wait").
+    Maintenance would stall that operation, so we re-fetch the node and leave
+    it alone if it is still in progress.
+
+    Never raises: the original enrollment error is what matters.
+    """
+    try:
+        provision_state = ironic_node.refresh(
+            node, fields=["provision_state"]
+        ).provision_state
+        if provision_state in IN_PROGRESS_STATES:
+            logger.warning(
+                "[node:%s] Not setting maintenance after enrollment failure because "
+                "node is still in progress in provision state %r: %s",
+                node.uuid,
+                provision_state,
+                exc,
+            )
+            return
+        ironic_node.set_maintenance(node, maintenance_reason(exc))
+    except Exception:
+        logger.exception("[node:%s] Failed to set maintenance reason", node.uuid)
 
 
 def maintenance_reason(exc: Exception) -> str:

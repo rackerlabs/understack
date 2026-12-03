@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from unittest.mock import call
 
 import pytest
+from ironicclient import exc as ironic_exc
 from ironicclient.common.apiclient import exceptions as ironic_exceptions
 from ironicclient.v1.node import Node
 
@@ -750,6 +751,11 @@ def test_post_inspection_runbooks_reject_invalid_cli(value):
 
 def test_post_inspection_runbooks_stop_on_failure(mocker):
     maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="clean failed"),
+    )
     node = SimpleNamespace(
         maintenance=False,
         uuid="node-123",
@@ -852,6 +858,11 @@ def test_manageable_failure_records_reason_and_preserves_error(mocker):
         enroll_server.ironic_node, "make_manageable", side_effect=RuntimeError("failed")
     )
     maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="enroll"),
+    )
 
     with pytest.raises(RuntimeError, match="failed"):
         enroll_server.enroll("10.0.0.10", False, False, None, None, [])
@@ -873,6 +884,11 @@ def test_update_failure_records_reason_and_stops_enrollment(mocker):
         side_effect=RuntimeError("update failed"),
     )
     maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(provision_state="manageable"),
+    )
     destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
 
     with pytest.raises(RuntimeError, match="update failed"):
@@ -1000,3 +1016,83 @@ def test_enroll_does_not_clear_maintenance_when_not_set(mocker):
     enroll_server.enroll("10.0.0.10", False, False, None, None, [])
 
     clear.assert_not_called()
+
+
+def _enroll_timing_out_in_provide(mocker, state_after_timeout):
+    """Run enroll where the final "provide" wait times out.
+
+    Exercises the real transition() and refresh() against a fake Ironic whose
+    wait_for_node_provision_state raises like ironicclient does on timeout.
+    """
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    client = mocker.patch.object(enroll_server.ironic_node, "IronicClient").return_value
+    client.wait_for_node_provision_state.side_effect = (
+        ironic_exc.StateTransitionTimeout("timed out waiting for available")
+    )
+    client.get_node.return_value = SimpleNamespace(
+        uuid=node.uuid, provision_state=state_after_timeout
+    )
+    mocker.patch.object(
+        enroll_server,
+        "do_destructive_enroll",
+        side_effect=lambda *args: enroll_server.ironic_node.transition(
+            cast(Node, node), target_state="provide", expected_state="available"
+        ),
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(ironic_exc.StateTransitionTimeout):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    client.get_node.assert_called_once_with(node.uuid, fields=["provision_state"])
+    return node, maintenance
+
+
+@pytest.mark.parametrize("state", ["clean wait", "cleaning"])
+def test_timeout_while_still_in_progress_does_not_set_maintenance(mocker, state):
+    _, maintenance = _enroll_timing_out_in_provide(mocker, state)
+
+    maintenance.assert_not_called()
+
+
+def test_timeout_after_cleaning_failed_sets_maintenance(mocker):
+    node, maintenance = _enroll_timing_out_in_provide(mocker, "clean failed")
+
+    maintenance.assert_called_once_with(node, "enroll: timed out waiting for available")
+
+
+def test_refresh_failure_skips_maintenance_and_preserves_error(mocker):
+    node = SimpleNamespace(
+        maintenance=False, uuid="node-123", provision_state="manageable"
+    )
+    mocker.patch.object(enroll_server, "bmc_for_ip_address")
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(
+        enroll_server, "do_destructive_enroll", side_effect=ValueError("original")
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node, "refresh", side_effect=RuntimeError("API error")
+    )
+    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+
+    with pytest.raises(ValueError, match="original"):
+        enroll_server.enroll("10.0.0.10", False, False, None, None, [])
+
+    maintenance.assert_not_called()
