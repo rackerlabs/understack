@@ -6,14 +6,12 @@ FROM quay.io/airshipit/nova:${OPENSTACK_VERSION}-ubuntu_noble AS build
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # renovate: name=openstack/nova repo=https://github.com/rackerlabs/nova.git branch=understack/2026.1
-ARG NOVA_GIT_REF=2951670bf9f406d51e02a47c8c72be9e1c57633c
+ARG NOVA_GIT_REF=1978d9bf46b0e9a28ad4b3d2601c5fbbc85a145d
 ADD --keep-git-dir=true https://github.com/rackerlabs/nova.git#${NOVA_GIT_REF} /src/nova
 RUN git -C /src/nova fetch --unshallow --tags
 
 ARG OPENSTACK_VERSION="required_argument"
 ADD https://releases.openstack.org/constraints/upper/${OPENSTACK_VERSION} /upper-constraints.txt
-# The Ironic retry backport requires newer openstacksdk and keystoneauth1 releases.
-RUN sed -i '/^openstacksdk==.*/d; /^keystoneauth1==.*/d' /upper-constraints.txt
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install \
