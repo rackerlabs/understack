@@ -53,7 +53,8 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
 
     A server's LLDP chassis ID matches an interface's MAC when the switch
     sends per-interface chassis IDs (the NX-OS default), or the inventory's
-    ``chassis_mac`` when it is configured with ``lldp chassis-id switch``. The
+    ``chassis.mac_address`` when it is configured with
+    ``lldp chassis-id switch``. The
     LLDP port ID matches the interface name either way.
 
     The switch configuration is never changed.
@@ -165,8 +166,9 @@ def _inspection_data(
     ``memory`` (see :func:`cpu` and :func:`memory`), the others each left
     out if not reported.
 
-    - ``chassis_mac`` is the switch MAC, kept out of ``interfaces`` because
-      it is not a port, as agent inspection keeps ``bmc_mac``.
+    - ``chassis`` describes the switch itself (see :func:`chassis`): its
+      MAC is kept out of ``interfaces`` because it is not a port, as agent
+      inspection keeps ``bmc_mac``.
     - An interface with a transceiver has it under ``transceiver``.
     - ``components`` lists the chassis, slots, power supplies and fans from
       ``show inventory``.
@@ -185,10 +187,24 @@ def _inspection_data(
         "system_vendor": system_vendor(version),
         "cpu": cpu(version, cpu_count),
         "memory": memory(version),
-        "chassis_mac": chassis_mac,
+        "chassis": chassis(version, chassis_mac),
         "components": components,
     }
     return {"interfaces": found, **{k: v for k, v in inventory.items() if v}}, {}
+
+
+def chassis(version: dict, mac_address: str | None) -> dict[str, str]:
+    """Return the inventory's ``chassis``: ``hostname`` and ``mac_address``.
+
+    ``hostname`` is ``show version`` host_name; ``mac_address`` is the
+    switch MAC from ``show vdc detail``. Either is left out if not reported.
+    """
+    name = version.get("host_name")
+    found = {
+        "hostname": name.strip() if isinstance(name, str) else None,
+        "mac_address": mac_address,
+    }
+    return {k: v for k, v in found.items() if v}
 
 
 def system_vendor(version: dict) -> dict[str, str]:
