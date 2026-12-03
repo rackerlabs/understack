@@ -86,7 +86,7 @@ func TestTopologicalSort(t *testing.T) {
 			},
 			want: []string{
 				"clusterGroup", "clusterType", "deviceType", "locationTypes",
-				"location",
+				"location", "permissionGroup",
 				"rackGroup", "rack", "rir", "role", "tenantGroup",
 				"tenant",
 				"device", "cluster", "namespace", "vlanGroup",

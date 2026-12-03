@@ -30,6 +30,7 @@ import (
 	"github.com/rackerlabs/understack/go/nautobotop/internal/nautobot/sync"
 	syncadmin "github.com/rackerlabs/understack/go/nautobotop/internal/nautobot/sync/admin"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -76,73 +77,41 @@ func (r *NautobotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	log := logf.FromContext(ctx)
 	var nautobotCR syncv1alpha1.Nautobot
 	if err := r.Get(ctx, req.NamespacedName, &nautobotCR); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			// CR deleted: drop its failure gauge series so alerts don't
+			// keep firing for an object that no longer exists.
+			deleteSyncItemFailureGauge(req.Name)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 
 	requeueAfter := time.Duration(nautobotCR.Spec.RequeueAfter) * time.Second
 
 	if !nautobotCR.Spec.IsEnabled {
 		log.Info("reconciliation is disabled for this resource", "name", req.NamespacedName)
+		// Sync is paused, so failure counts would go stale and keep alerts firing.
+		// Drop this CR's series; they come back on the next sync once it's re-enabled.
+		deleteSyncItemFailureGauge(req.Name)
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 
 	syncInterval := time.Duration(nautobotCR.Spec.SyncIntervalSeconds) * time.Second
 
-	// Define all resources to sync with explicit dependency declarations.
-	// Order in this slice does NOT matter — topological sort determines execution order.
-	resources := []resourceConfig{
-		// No dependencies
-		{name: "locationTypes", configRefs: nautobotCR.Spec.LocationTypesRef, syncFunc: r.syncLocationTypes},
-		{name: "rir", configRefs: nautobotCR.Spec.RirRef, syncFunc: r.syncRir},
-		{name: "role", configRefs: nautobotCR.Spec.RoleRef, syncFunc: r.syncRole},
-		{name: "deviceType", configRefs: nautobotCR.Spec.DeviceTypesRef, syncFunc: r.syncDeviceTypes},
-		{name: "tenantGroup", configRefs: nautobotCR.Spec.TenantGroupRef, syncFunc: r.syncTenantGroup},
-		{name: "clusterType", configRefs: nautobotCR.Spec.ClusterTypeRef, syncFunc: r.syncClusterType},
-		{name: "clusterGroup", configRefs: nautobotCR.Spec.ClusterGroupRef, syncFunc: r.syncClusterGroup},
-		// Depends on: locationTypes
-		{name: "location", dependsOn: []string{"locationTypes"}, configRefs: nautobotCR.Spec.LocationRef, syncFunc: r.syncLocation},
-		// Depends on: tenantGroup
-		{name: "tenant", dependsOn: []string{"tenantGroup"}, configRefs: nautobotCR.Spec.TenantRef, syncFunc: r.syncTenant},
-		// Depends on: location
-		{name: "rackGroup", dependsOn: []string{"location"}, configRefs: nautobotCR.Spec.RackGroupRef, syncFunc: r.syncRackGroup},
-		{name: "vlanGroup", dependsOn: []string{"location"}, configRefs: nautobotCR.Spec.VlanGroupRef, syncFunc: r.syncVlanGroup},
-		// Depends on: location, rackGroup
-		{name: "rack", dependsOn: []string{"location", "rackGroup"}, configRefs: nautobotCR.Spec.RackRef, syncFunc: r.syncRack},
-		// Depends on: location, tenant
-		{name: "namespace", dependsOn: []string{"location", "tenant"}, configRefs: nautobotCR.Spec.NamespaceRef, syncFunc: r.syncNamespace},
-		// Depends on: deviceType, location, rack, role, tenant
-		{name: "device", dependsOn: []string{"deviceType", "location", "rack", "role", "tenant"}, configRefs: nautobotCR.Spec.DeviceRef, syncFunc: r.syncDevice},
-		// Depends on: vlanGroup, location, tenant, role
-		{name: "vlan", dependsOn: []string{"vlanGroup", "location", "tenant", "role"}, configRefs: nautobotCR.Spec.VlanRef, syncFunc: r.syncVlan},
-		// Depends on: clusterType, clusterGroup, location, device
-		{name: "cluster", dependsOn: []string{"clusterType", "clusterGroup", "location", "device"}, configRefs: nautobotCR.Spec.ClusterRef, syncFunc: r.syncCluster},
-		// Depends on: namespace, rir, location, vlan, tenant, role
-		{name: "prefix", dependsOn: []string{"namespace", "rir", "location", "vlan", "tenant", "role"}, configRefs: nautobotCR.Spec.PrefixRef, syncFunc: r.syncPrefix},
-		{name: "permissionGroup", configRefs: nautobotCR.Spec.PermissionGroupRef, syncFunc: r.syncPermissionGroup},
-	}
-
-	// Resolve execution order using topological sort (Kahn's algorithm)
-	dagNodes := make([]ResourceNode, len(resources))
-	for i, res := range resources {
-		dagNodes[i] = ResourceNode{Name: res.name, DependsOn: res.dependsOn}
-	}
-	topologicalSort, err := topologicalSort(dagNodes)
+	resources := r.resourceConfigs(&nautobotCR)
+	orderedResources, err := orderResources(resources)
 	if err != nil {
 		log.Error(err, "failed to resolve resource sync order")
 		return ctrl.Result{}, err
 	}
 
-	// Build lookup for quick access by name
-	resourceByName := make(map[string]resourceConfig, len(resources))
+	// Whatever path this reconcile exits by, publish the failure gauge from
+	// Status.SyncItemFailures so the two always agree.
+	resourceNames := make([]string, 0, len(resources))
 	for _, res := range resources {
-		resourceByName[res.name] = res
+		resourceNames = append(resourceNames, res.name)
 	}
-
-	// Reorder resources according to topological sort result
-	orderedResources := make([]resourceConfig, 0, len(topologicalSort))
-	for _, name := range topologicalSort {
-		orderedResources = append(orderedResources, resourceByName[name])
-	}
+	defer publishSyncItemFailures(&nautobotCR, resourceNames)
 
 	// Aggregate data and check sync decisions for all resources
 	resourcesToSync := make(map[string]map[string]string)
@@ -151,6 +120,13 @@ func (r *NautobotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err != nil {
 			log.Error(err, "failed to aggregate data", "resource", res.name)
 			return ctrl.Result{}, err
+		}
+
+		if len(dataMap) == 0 {
+			// Not configured (no ConfigMap refs, or no data): there are no items
+			// to fail, and the sync function is a no-op, so clear any count left
+			// from when it was configured rather than alerting on it forever.
+			nautobotCR.SetSyncItemFailures(res.name, 0)
 		}
 
 		currentHash := computeHash(dataMap)
@@ -218,33 +194,223 @@ func (r *NautobotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		log.Info("released cache and idle connections after reconcile")
 	}()
 
-	// Sync resources that need updating (in topologically sorted order)
-	for _, res := range orderedResources {
-		if dataMap, ok := resourcesToSync[res.name]; ok {
-			if err := res.syncFunc(ctx, nautobotClient, dataMap); err != nil {
-				log.Error(err, "failed to sync resource", "resource", res.name)
-				return ctrl.Result{}, err
-			}
-			nautobotCR.SetSyncHash(res.name, computeHash(dataMap))
+	// Sync resources that need updating, in dependency order. Per-item data
+	// failures do not block unrelated resource types, but every type that
+	// depends on a partially failed one is skipped; an infrastructure error
+	// aborts the reconcile so controller-runtime backs off.
+	outcome := runResourceSyncs(ctx, orderedResources, resourcesToSync,
+		func(res resourceConfig, dataMap map[string]string) error {
+			return res.syncFunc(ctx, nautobotClient, dataMap)
+		})
+	recordSyncOutcome(&nautobotCR, outcome, resourcesToSync)
+
+	if outcome.abortErr != nil {
+		// Infrastructure error: persist what we have, then abort so backoff
+		// and the reconcile-error metric kick in.
+		log.Error(outcome.abortErr, "failed to sync resource", "resource", outcome.abortedOn)
+		nautobotCR.Status.Ready = false
+		nautobotCR.Status.NautobotStatusReport = nautobotClient.Report
+		nautobotCR.Status.Message = fmt.Sprintf("sync aborted on resource %q: %v", outcome.abortedOn, outcome.abortErr)
+		if statusErr := r.Status().Update(ctx, &nautobotCR); statusErr != nil {
+			log.Error(statusErr, "failed to update status after sync error")
 		}
+		return ctrl.Result{}, outcome.abortErr
 	}
 
-	// Update status
+	// Update status. This runs on both a fully clean reconcile and a partial
+	// one (some items failed or resources were skipped), so operators and
+	// Alertmanager can see what failed via Status rather than only in the log.
 	nautobotCR.Status.LastSyncedAt = metav1.Now()
 	nautobotCR.Status.Ready = true
 	nautobotCR.Status.NautobotStatusReport = nautobotClient.Report
-	if len(nautobotClient.Report) > 0 {
-		nautobotCR.Status.Message = "sync completed with some errors"
-	} else {
-		nautobotCR.Status.Message = "Sync Successful"
-	}
+	nautobotCR.Status.Message = syncStatusMessage(outcome, len(nautobotClient.Report))
 	if err := r.Status().Update(ctx, &nautobotCR); err != nil {
 		log.Error(err, "failed to update status")
 		return ctrl.Result{}, err
 	}
 
-	log.Info("sync completed successfully")
+	log.Info("sync completed", "itemFailures", outcome.totalItemFailures(), "skipped", len(outcome.skipped))
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// resourceConfigs lists every resource type the operator syncs, with its
+// dependencies. Order in this slice does NOT matter: orderResources sorts it.
+func (r *NautobotReconciler) resourceConfigs(nautobotCR *syncv1alpha1.Nautobot) []resourceConfig {
+	return []resourceConfig{
+		// No dependencies
+		{name: "locationTypes", configRefs: nautobotCR.Spec.LocationTypesRef, syncFunc: r.syncLocationTypes},
+		{name: "rir", configRefs: nautobotCR.Spec.RirRef, syncFunc: r.syncRir},
+		{name: "role", configRefs: nautobotCR.Spec.RoleRef, syncFunc: r.syncRole},
+		{name: "deviceType", configRefs: nautobotCR.Spec.DeviceTypesRef, syncFunc: r.syncDeviceTypes},
+		{name: "tenantGroup", configRefs: nautobotCR.Spec.TenantGroupRef, syncFunc: r.syncTenantGroup},
+		{name: "clusterType", configRefs: nautobotCR.Spec.ClusterTypeRef, syncFunc: r.syncClusterType},
+		{name: "clusterGroup", configRefs: nautobotCR.Spec.ClusterGroupRef, syncFunc: r.syncClusterGroup},
+		// Depends on: locationTypes
+		{name: "location", dependsOn: []string{"locationTypes"}, configRefs: nautobotCR.Spec.LocationRef, syncFunc: r.syncLocation},
+		// Depends on: tenantGroup
+		{name: "tenant", dependsOn: []string{"tenantGroup"}, configRefs: nautobotCR.Spec.TenantRef, syncFunc: r.syncTenant},
+		// Depends on: location
+		{name: "rackGroup", dependsOn: []string{"location"}, configRefs: nautobotCR.Spec.RackGroupRef, syncFunc: r.syncRackGroup},
+		{name: "vlanGroup", dependsOn: []string{"location"}, configRefs: nautobotCR.Spec.VlanGroupRef, syncFunc: r.syncVlanGroup},
+		// Depends on: location, rackGroup
+		{name: "rack", dependsOn: []string{"location", "rackGroup"}, configRefs: nautobotCR.Spec.RackRef, syncFunc: r.syncRack},
+		// Depends on: location, tenant
+		{name: "namespace", dependsOn: []string{"location", "tenant"}, configRefs: nautobotCR.Spec.NamespaceRef, syncFunc: r.syncNamespace},
+		// Depends on: deviceType, location, rack, role, tenant
+		{name: "device", dependsOn: []string{"deviceType", "location", "rack", "role", "tenant"}, configRefs: nautobotCR.Spec.DeviceRef, syncFunc: r.syncDevice},
+		// Depends on: vlanGroup, location, tenant, role
+		{name: "vlan", dependsOn: []string{"vlanGroup", "location", "tenant", "role"}, configRefs: nautobotCR.Spec.VlanRef, syncFunc: r.syncVlan},
+		// Depends on: clusterType, clusterGroup, location, device
+		{name: "cluster", dependsOn: []string{"clusterType", "clusterGroup", "location", "device"}, configRefs: nautobotCR.Spec.ClusterRef, syncFunc: r.syncCluster},
+		// Depends on: namespace, rir, location, vlan, tenant, role
+		{name: "prefix", dependsOn: []string{"namespace", "rir", "location", "vlan", "tenant", "role"}, configRefs: nautobotCR.Spec.PrefixRef, syncFunc: r.syncPrefix},
+		{name: "permissionGroup", configRefs: nautobotCR.Spec.PermissionGroupRef, syncFunc: r.syncPermissionGroup},
+	}
+}
+
+// orderResources returns the resources in dependency order (Kahn's algorithm).
+func orderResources(resources []resourceConfig) ([]resourceConfig, error) {
+	dagNodes := make([]ResourceNode, len(resources))
+	resourceByName := make(map[string]resourceConfig, len(resources))
+	for i, res := range resources {
+		dagNodes[i] = ResourceNode{Name: res.name, DependsOn: res.dependsOn}
+		resourceByName[res.name] = res
+	}
+	order, err := topologicalSort(dagNodes)
+	if err != nil {
+		return nil, err
+	}
+	ordered := make([]resourceConfig, 0, len(order))
+	for _, name := range order {
+		ordered = append(ordered, resourceByName[name])
+	}
+	return ordered, nil
+}
+
+// resourceSyncOutcome summarises one pass over the resource types.
+type resourceSyncOutcome struct {
+	// clean lists resource types that synced with no failures, in sync order.
+	clean []string
+	// partial maps a resource type to the number of items Nautobot rejected.
+	partial map[string]int
+	// skipped maps a resource type to the dependencies that failed or were
+	// skipped, which is why it was not run this pass.
+	skipped map[string][]string
+	// abortedOn and abortErr are set when an infrastructure error stopped the
+	// pass; resource types after abortedOn were not run.
+	abortedOn string
+	abortErr  error
+}
+
+func (o resourceSyncOutcome) totalItemFailures() int {
+	total := 0
+	for _, n := range o.partial {
+		total += n
+	}
+	return total
+}
+
+// blockedBy returns the dependencies in deps that partially failed or were
+// skipped earlier in this pass.
+func (o resourceSyncOutcome) blockedBy(deps []string) []string {
+	var blocked []string
+	for _, dep := range deps {
+		_, failed := o.partial[dep]
+		_, skipped := o.skipped[dep]
+		if failed || skipped {
+			blocked = append(blocked, dep)
+		}
+	}
+	return blocked
+}
+
+// runResourceSyncs runs each resource type in toSync, in the given dependency
+// order, and reports what happened.
+//
+//   - A per-item data failure (*sync.PartialSyncError) is recorded and the pass
+//     continues, so unrelated resource types still sync.
+//   - A resource type whose dependency partially failed, or was itself skipped,
+//     is skipped: running it against missing parents would fail or create
+//     objects without their references (e.g. a VLAN without its VLAN group).
+//     Because ordered is topologically sorted, this covers transitive
+//     dependents.
+//   - Any other error is an infrastructure error and stops the pass.
+func runResourceSyncs(
+	ctx context.Context,
+	ordered []resourceConfig,
+	toSync map[string]map[string]string,
+	run func(resourceConfig, map[string]string) error,
+) resourceSyncOutcome {
+	log := logf.FromContext(ctx)
+	out := resourceSyncOutcome{partial: map[string]int{}, skipped: map[string][]string{}}
+	for _, res := range ordered {
+		dataMap, ok := toSync[res.name]
+		if !ok {
+			continue
+		}
+		if blocked := out.blockedBy(res.dependsOn); len(blocked) > 0 {
+			log.Info("skipping resource because a dependency failed", "resource", res.name, "dependencies", blocked)
+			out.skipped[res.name] = blocked
+			continue
+		}
+
+		err := run(res, dataMap)
+		if partial, isPartial := sync.IsPartial(err); isPartial {
+			log.Error(err, "resource synced with item failures", "resource", res.name, "failures", len(partial.Failures))
+			out.partial[res.name] = len(partial.Failures)
+			continue
+		}
+		if err != nil {
+			out.abortedOn, out.abortErr = res.name, err
+			return out
+		}
+		out.clean = append(out.clean, res.name)
+	}
+	return out
+}
+
+// recordSyncOutcome stores the result of a pass on the CR's SyncHash and
+// SyncItemFailures (the failure gauge is published from the latter). A clean
+// resource type advances its SyncHash and clears its failure count. A partially
+// failed one records its count. A partially failed or skipped one has its
+// SyncHash cleared, so it is retried on the next reconcile even when its data
+// has not changed.
+func recordSyncOutcome(cr *syncv1alpha1.Nautobot, out resourceSyncOutcome, toSync map[string]map[string]string) {
+	for _, name := range out.clean {
+		cr.SetSyncHash(name, computeHash(toSync[name]))
+		cr.SetSyncItemFailures(name, 0)
+	}
+	for name, failures := range out.partial {
+		cr.SetSyncHash(name, "")
+		cr.SetSyncItemFailures(name, failures)
+	}
+	// Skipped resources, and those not reached after an abort, were not
+	// attempted: their failure count stays at the last known value.
+	for name := range out.skipped {
+		cr.SetSyncHash(name, "")
+	}
+}
+
+// syncStatusMessage summarises a completed (not aborted) pass for
+// Status.Message. reportEntries is the number of entries in the client report.
+func syncStatusMessage(out resourceSyncOutcome, reportEntries int) string {
+	if len(out.partial) == 0 && len(out.skipped) == 0 {
+		if reportEntries > 0 {
+			return "sync completed with some errors"
+		}
+		return "Sync Successful"
+	}
+	msg := fmt.Sprintf("sync completed with %d item failure(s) across %d resource(s)",
+		out.totalItemFailures(), len(out.partial))
+	if len(out.skipped) > 0 {
+		skipped := make([]string, 0, len(out.skipped))
+		for name := range out.skipped {
+			skipped = append(skipped, name)
+		}
+		sort.Strings(skipped)
+		msg += fmt.Sprintf("; skipped %s because a dependency failed", strings.Join(skipped, ", "))
+	}
+	return msg
 }
 
 // aggregateDataFromConfigMap fetches and merges data from all referenced ConfigMaps.

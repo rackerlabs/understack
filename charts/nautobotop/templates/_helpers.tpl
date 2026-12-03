@@ -51,6 +51,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Whether the operator serves metrics. Always on when prometheus.enabled, since
+the PrometheusRule alert needs the metric. Returns "true" or "".
+*/}}
+{{- define "nautobotop.metricsEnabled" -}}
+{{- if or .Values.metrics.enabled .Values.prometheus.enabled }}true{{- end }}
+{{- end }}
+
+{{/*
 Create the name of the service account to use
 */}}
 {{- define "nautobotop.serviceAccountName" -}}

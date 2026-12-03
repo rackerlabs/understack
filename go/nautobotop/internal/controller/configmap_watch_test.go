@@ -145,6 +145,7 @@ var _ = Describe("ConfigMap Watch", func() {
 					Name: "watch-test-cr",
 				},
 				Spec: syncv1alpha1.NautobotSpec{
+					NautobotSecretRef: syncv1alpha1.SecretKeySelector{Name: "nautobot-secret"},
 					LocationRef: []syncv1alpha1.ConfigMapRef{
 						{ConfigMapSelector: syncv1alpha1.ConfigMapKeySelector{
 							Name:      "locations-data",
@@ -179,6 +180,7 @@ var _ = Describe("ConfigMap Watch", func() {
 					Name: "watch-test-cr-no-match",
 				},
 				Spec: syncv1alpha1.NautobotSpec{
+					NautobotSecretRef: syncv1alpha1.SecretKeySelector{Name: "nautobot-secret"},
 					RackRef: []syncv1alpha1.ConfigMapRef{
 						{ConfigMapSelector: syncv1alpha1.ConfigMapKeySelector{
 							Name:      "racks-data",

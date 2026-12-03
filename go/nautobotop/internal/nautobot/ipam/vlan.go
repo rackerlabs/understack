@@ -6,6 +6,7 @@ import (
 
 	"github.com/rackerlabs/understack/go/nautobotop/internal/nautobot/cache"
 	"github.com/rackerlabs/understack/go/nautobotop/internal/nautobot/client"
+	"github.com/rackerlabs/understack/go/nautobotop/internal/nautobot/syncerr"
 
 	"github.com/charmbracelet/log"
 	nb "github.com/nautobot/go-nautobot/v3"
@@ -27,7 +28,7 @@ func (s *VlanService) Create(ctx context.Context, req nb.VLANRequest) (*nb.VLAN,
 	if err != nil {
 		bodyString := helpers.ReadResponseBody(resp)
 		s.client.AddReport("createNewVlan", "failed to create", "model", req.Name, "error", err.Error(), "response_body", bodyString)
-		return nil, err
+		return nil, syncerr.Classify(req.Name, err, resp)
 	}
 	log.Info("CreateVlan", "created vlan", vlan.Name)
 	cache.AddToCollection(s.client.Cache, "vlans", *vlan)
@@ -108,7 +109,7 @@ func (s *VlanService) Update(ctx context.Context, id string, req nb.VLANRequest)
 	if err != nil {
 		bodyString := helpers.ReadResponseBody(resp)
 		s.client.AddReport("UpdateVlan", "failed to update", "id", id, "model", req.Name, "error", err.Error(), "response_body", bodyString)
-		return nil, err
+		return nil, syncerr.Classify(req.Name, err, resp)
 	}
 	log.Info("successfully updated vlan", "id", id, "model", vlan.GetName())
 
