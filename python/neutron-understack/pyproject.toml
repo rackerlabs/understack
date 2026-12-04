@@ -51,6 +51,7 @@ understack_fabric_vlan = "neutron_understack.fabric_vlan:UnderstackFabricVlanExt
 [project.entry-points."neutron.service_plugins"]
 l3_service_cisco_asa = "neutron_understack.l3_service_cisco_asa:CiscoAsa"
 understack_vni = "neutron_understack.l3_router.vrf:UnderstackVniPlugin"
+undersync_ports = "neutron_understack.undersync_ports:UndersyncPortsPlugin"
 
 [project.entry-points."oslo.policy.policies"]
 neutron-understack = "neutron_understack.conf.policies:list_rules"
