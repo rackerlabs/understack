@@ -172,6 +172,7 @@ nav:
     - 'Troubleshooting and Architecture':
       - operator-guide/troubleshooting.md
       - design-guide/architecture.md
+      - design-guide/data-flow.md
       - component-overview.md
       - component-argo-workflows.md
       - component-understack-workflows.md
