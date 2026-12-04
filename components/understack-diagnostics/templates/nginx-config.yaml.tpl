@@ -24,7 +24,7 @@ data:
         client_body_temp_path /data/.tmp;
 
         # Uploads: PUT /diagnostics/<kind>/<node-uuid>/<file> -> /data/<kind>/...
-        # Only the internal gateway route targets this listener. It has no
+        # Only the gateway upload route targets this listener. It has no
         # credentials: anything that can reach it can upload or overwrite.
         server {
             listen 8080;

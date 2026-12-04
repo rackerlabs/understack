@@ -13,6 +13,9 @@ is full.
 
 ![NodeDash SupportAssist tab with the node's archive list](images/diagnostics-archives.png)
 
+For HTTPS uploads, provision the node's destination CA trust using the
+[SupportAssist HTTPS trust procedure](supportassist-client-trust.md).
+
 ## Setup
 
 ```bash
