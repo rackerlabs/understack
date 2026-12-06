@@ -56,14 +56,15 @@ client, device dictionary) as the node's firmware components.
 ### cisco_nxos
 
 The `cisco_nxos` hardware type is a `netdev` for Cisco NX-OS (Nexus) switches.
-It replaces the `netdev` inspect and firmware interfaces with `cisco_nxos`
-ones, which talk to NX-API (JSON-RPC over HTTPS) at
+It replaces the `netdev` inspect, firmware and management interfaces with
+`cisco_nxos` ones, which talk to NX-API (JSON-RPC over HTTPS) at
 `driver_info['nxos_address']`. That is a URL such as
 `https://192.0.2.20:8443`: https is assumed if the scheme is missing, the
 port may be omitted, and the path defaults to `/ins` (NX-API's endpoint)
-unless one is given. The switch needs `feature nxapi`. Both
-interfaces only run `show` commands and never change the switch
-configuration. The no-op interfaces remain available as fallbacks.
+unless one is given. The switch needs `feature nxapi`. The inspect and
+firmware interfaces only run `show` commands and never change the switch
+configuration; only the management interface's steps change it. The no-op
+interfaces remain available as fallbacks.
 
 - **inspect** records the NX-OS and BIOS versions as firmware components, runs
   the `[cisco_nxos] inspection_hooks` on the inspection data below, stores
@@ -73,12 +74,17 @@ configuration. The no-op interfaces remain available as fallbacks.
   create baremetal ports; that is left to an inspection hook working from the
   inventory's interfaces. `inspection_hooks` is a comma-separated list like
   `[redfish] inspection_hooks`, but empty by default, since the standard
-  hooks expect a server's inventory. Everything is read in one NX-API request.
+  hooks expect a server's inventory. Everything but the SSH host keys is
+  read in one NX-API request; `show ssh key` is read in a second, as text.
   Only `show version` and `show interface` are required; a switch that can't
   report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so
-  `openstack baremetal node inventory save` returns it. There is no plugin
-  data. The inventory uses the standard keys where they fit. `interfaces` is
+  `openstack baremetal node inventory save` returns it. The plugin data has
+  `ssh_host_keys` from `show ssh key`, if the switch reported any, keyed by
+  algorithm (`rsa`, `ecdsa`): each has `public_key` in OpenSSH format,
+  `fingerprint` (`SHA256:...`, computed from the key as `ssh-keygen -l`
+  does) and, when reported, `bits` and `generated`. The inventory uses the
+  standard keys where they fit. `interfaces` is
   always present, even if empty; the others are each left out if not
   reported:
     - `interfaces`: each physical Ethernet interface's name and burned-in
@@ -110,6 +116,22 @@ configuration. The no-op interfaces remain available as fallbacks.
   (a verify, manual clean, and service step) records the running NX-OS release
   and BIOS version from `show version` as the `nxos` and `bios` firmware
   components, each only if reported.
+- **management** has a `regenerate_ssh_host_key` step, which is a manual
+  clean, deploy (priority 0, so only when requested) and service step. It
+  takes `algorithm` (`rsa`, the default, or `ecdsa`) and `bits`: 1024, 2048
+  (the default), 3072 or 4096 for RSA, where 3072 and 4096 need NX-OS
+  10.5(2)F or later, and 256 (the default), 384 or 521 for ECDSA. Arguments
+  are checked before the switch is contacted. NX-OS keeps one host key per
+  algorithm, so only that algorithm's key is replaced. As Cisco documents,
+  SSH is disabled while the key is generated (`no feature ssh`,
+  `ssh key <algorithm> <bits> force`, `feature ssh`), dropping open SSH
+  sessions; NX-API is unaffected. Each command is its own request, so SSH is
+  re-enabled even if the key is rejected. The switch configuration is not
+  saved. The new keys then replace `ssh_host_keys` in the node's stored
+  inspection data; a node never inspected has none to update. For example:
+  `openstack baremetal node clean <node> --clean-steps
+  '[{"interface": "management", "step": "regenerate_ssh_host_key",
+  "args": {"algorithm": "ecdsa", "bits": 384}}]'`.
 
 Credentials are read from `driver_info`, named like the redfish driver's:
 `nxos_username`, `nxos_password`, and `nxos_verify_ca` (a Boolean or a path to
@@ -122,4 +144,5 @@ certificates. Ironic masks `nxos_password` in API responses like any other
 `*password*` key.
 
 To use it, add `cisco_nxos` to `enabled_hardware_types`,
-`enabled_firmware_interfaces`, and `enabled_inspect_interfaces`.
+`enabled_firmware_interfaces`, `enabled_inspect_interfaces`, and
+`enabled_management_interfaces`.

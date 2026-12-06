@@ -41,15 +41,19 @@ COMMANDS = [
     "show interface transceiver",
 ]
 
+# Read in a second request, as text: ``show ssh key`` has no structured
+# output on every release.
+SSH_KEY_COMMAND = "show ssh key"
+
 
 class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
     """Inspect an NX-OS switch over NX-API using only ``show`` commands.
 
-    Records the NX-OS version, runs the ``[cisco_nxos] inspection_hooks``
-    on the inspection data (see :func:`_inspection_data`), stores it and
-    applies inspection rules to it, as redfish inspection does. Baremetal
-    ports are not created here; that is left to an inspection hook working
-    from the inventory's interfaces.
+    Records the NX-OS version and the SSH host keys, runs the
+    ``[cisco_nxos] inspection_hooks`` on the inspection data (see
+    :func:`_inspection_data`), stores it and applies inspection rules to it,
+    as redfish inspection does. Baremetal ports are not created here; that is
+    left to an inspection hook working from the inventory's interfaces.
 
     A server's LLDP chassis ID matches an interface's MAC when the switch
     sends per-interface chassis IDs (the NX-OS default), or the inventory's
@@ -78,6 +82,7 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
         try:
             with client:
                 version, iface, vdc, resources, inv, xcvr = client.show_many(COMMANDS)
+                ssh_host_keys = _ssh_host_keys(node, client)
         except (nxos_api.NxosApiError, requests.RequestException) as e:
             raise exception.HardwareInspectionFailure(
                 error=f"NX-API {client.url}: {nxos_api.describe_error(e)}"
@@ -107,7 +112,9 @@ class CiscoNxosInspect(CiscoNxosInterface, base.InspectInterface):
         }
 
         _record_firmware(task, version)
-        inventory, plugin_data = _inspection_data(version, interfaces, **details)
+        inventory, plugin_data = _inspection_data(
+            version, interfaces, ssh_host_keys=ssh_host_keys, **details
+        )
         inspect_utils.run_inspection_hooks(
             task, inventory, plugin_data, self.hooks, None
         )
@@ -140,6 +147,26 @@ def _optional(node, parse, body: dict | nxos_api.NxosApiError, what: str):
     return value
 
 
+def _ssh_host_keys(node, client) -> dict[str, dict] | None:
+    """Return the SSH host keys, or None if the switch cannot report them.
+
+    Like the other optional details, a failure is logged, not raised.
+    """
+    try:
+        keys = client.show_ssh_host_keys()
+    except (nxos_api.NxosApiError, requests.RequestException) as e:
+        LOG.warning(
+            "[node:%s] Could not read the SSH host keys: %s",
+            node.uuid,
+            nxos_api.describe_error(e),
+        )
+        return None
+    if not keys:
+        LOG.warning("[node:%s] Switch did not report SSH host keys", node.uuid)
+        return None
+    return keys
+
+
 def _record_firmware(task, version: dict) -> None:
     """Record the NX-OS and BIOS versions; none reported does not fail inspect."""
     try:
@@ -158,6 +185,7 @@ def _inspection_data(
     cpu_count: int | None = None,
     components: list[dict[str, str]] | None = None,
     transceivers: dict[str, dict[str, str]] | None = None,
+    ssh_host_keys: dict[str, dict] | None = None,
 ) -> tuple[dict, dict]:
     """Build the inventory and plugin data stored for the node.
 
@@ -173,7 +201,9 @@ def _inspection_data(
     - ``components`` lists the chassis, slots, power supplies and fans from
       ``show inventory``.
 
-    There is no plugin data.
+    The plugin data has ``ssh_host_keys``, keyed by algorithm (see
+    :func:`nxos_api.parse_ssh_host_keys`), if the switch reported any: they
+    describe the switch's configuration, not its hardware.
     """
     transceivers = transceivers or {}
     found: list[dict] = []
@@ -190,7 +220,11 @@ def _inspection_data(
         "chassis": chassis(version, chassis_mac),
         "components": components,
     }
-    return {"interfaces": found, **{k: v for k, v in inventory.items() if v}}, {}
+    plugin_data = {"ssh_host_keys": ssh_host_keys} if ssh_host_keys else {}
+    return {
+        "interfaces": found,
+        **{k: v for k, v in inventory.items() if v},
+    }, plugin_data
 
 
 def chassis(version: dict, mac_address: str | None) -> dict[str, str]:
