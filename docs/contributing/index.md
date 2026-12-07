@@ -62,6 +62,8 @@ Two things to know before you add a page:
   rather than calling `properdocs build` directly, or the generated pages will be
   missing and `--strict` will fail.
 
+To add or change a diagram, see [Diagrams](diagrams.md).
+
 [py-ironic]: https://github.com/rackerlabs/understack/blob/main/python/ironic-understack/README.md
 [py-neutron]: https://github.com/rackerlabs/understack/blob/main/python/neutron-understack/DEVELOPMENT.md
 [py-nova]: https://github.com/rackerlabs/understack/blob/main/python/nova-understack/README.md
