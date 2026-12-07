@@ -1,0 +1,24 @@
+# Bare metal node enrollment: from BMC address to a device in Nautobot.
+# Render with: make docs-diagrams
+shape: sequence_diagram
+
+op: Operator / automation
+wf: enroll-server workflow
+bmc: Server BMC
+ironic: Ironic
+mq: RabbitMQ
+ev: Argo Events +\nopenstack-oslo-event
+nb: Nautobot
+
+op -> wf: submit with BMC IP address
+wf -> bmc: set standard credentials,\nread chassis info
+wf -> ironic: "find or create node\nmanufacturer-servicetag"
+wf -> ironic: inspect (incl. LLDP neighbours)
+ironic -> mq: baremetal.node.*\nbaremetal.port.create.end
+mq -> ev
+ev -> nb: device (location, rack, status)
+ev -> nb: interfaces + cables to\nswitch ports from LLDP
+wf -> ironic: post-inspection runbooks, provide
+ironic -> mq: baremetal.node.provision_set.end
+mq -> ev
+ev -> nb: device status, inspection data
