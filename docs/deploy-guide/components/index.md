@@ -122,5 +122,6 @@ enablement defaults, validation, and troubleshooting notes.
 | [placement](./placement.md) | site |
 | [nova](./nova.md) | site |
 | [octavia](./octavia.md) | site |
+| [blazar](./blazar.md) | site |
 | [horizon](./horizon.md) | site |
 | [skyline](./skyline.md) | site |

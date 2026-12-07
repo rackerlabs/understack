@@ -126,4 +126,9 @@ images:
     octavia_driver_agent: "ghcr.io/rackerlabs/understack/octavia:2026.1"
     octavia_health_manager_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
     octavia_worker_init: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
+
+    # blazar
+    blazar_api: "ghcr.io/rackerlabs/understack/blazar:2026.2"
+    blazar_db_sync: "ghcr.io/rackerlabs/understack/blazar:2026.2"
+    blazar_manager: "ghcr.io/rackerlabs/understack/blazar:2026.2"
 ...
