@@ -241,8 +241,8 @@ nav:
     - design-guide/add-remove-app.md
     - contributing/writing-ironic-drivers.md
     - 'Design and Background':
+      - design-guide/dcim-data-flow.md
       - openstack-helm.md
-      - design-guide/data-flow.md
       - design-guide/ironic.md
       - design-guide/neutron-networking.md
       - design-guide/argo-workflows.md

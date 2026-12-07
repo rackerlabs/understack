@@ -1,6 +1,8 @@
-# Data Flow
+# DCIM Data Flow
 
-This page describes how infrastructure data moves through UnderStack: where each kind of data is authored, how it reaches [Nautobot](../deploy-guide/components/nautobot.md), and how site clusters consume it. It is written for engineers working on the platform.
+This page describes how hardware and network data moves through UnderStack to give [Nautobot](../deploy-guide/components/nautobot.md) a complete DCIM picture: sites, racks, devices, interfaces, cables, IP space, VLANs and VNIs, and how they connect. It covers where each kind of data is authored, how it reaches Nautobot, and how site clusters consume it. It is written for engineers working on the platform.
+
+Other data in the system, such as images, flavors, tenant workloads, secrets and telemetry, is out of scope.
 
 ## Principles
 
@@ -37,7 +39,7 @@ There are three paths:
 | UCVNIs | Neutron networks | Oslo events |
 | Tenant IPAM namespaces and prefixes | Neutron subnets | Oslo events |
 
-If a value in Nautobot disagrees with its authoritative source, the source wins and the next reconcile overwrites Nautobot. To change a value, change it at the source.
+If a value in Nautobot disagrees with its authoritative source, the source wins and the next reconcile overwrites Nautobot. To change a value, change it at the source. Deletions are the exception for data that comes from OpenStack. See [Missed deletions](#missed-deletions).
 
 ## GitOps to Nautobot
 
@@ -106,7 +108,20 @@ In practice:
 
 - **Nautobot or the Global cluster is down.** Sites keep running with the Neutron resources they already have. Oslo events processed during the outage fail. The nightly resync repairs Nautobot afterwards, and openstack-sync retries on its next scheduled run. A `neutron-post-deploy` run that fails during the outage isn't retried until the next ArgoCD sync of Neutron.
 - **A site is down.** Nautobot keeps the last state that site reported. When the site returns, its openstack-sync hooks reconcile from the current CRs and Nautobot data.
-- **An event was lost or failed.** The next resync corrects Nautobot. You can also run the resync on demand. See [OpenStack to Nautobot Synchronization](../operator-guide/openstack-nautobot-sync.md).
+- **An event was lost or failed.** If it was a create or update, the next resync corrects Nautobot. You can also run the resync on demand. See [OpenStack to Nautobot Synchronization](../operator-guide/openstack-nautobot-sync.md). If it was a deletion, the resync doesn't help. See below.
+
+### Missed deletions
+
+The resync is not a full reconcile. The Keystone, Neutron and Ironic resyncs walk the resources that still exist in OpenStack and create or update their Nautobot records. They never remove a Nautobot record whose OpenStack resource is gone. Only the delete notification does that.
+
+If a delete notification is lost, for example because Nautobot was down when the project, network, subnet, node or port was deleted, the stale record stays in Nautobot indefinitely. Clean it up separately:
+
+- For tenants and networks, `python/diff-nautobot-understack` compares Keystone projects with Nautobot tenants, and Neutron networks with UCVNIs and namespaces, so you can find the stale records.
+- For devices and interfaces there is no comparison tool yet. Compare Ironic nodes and ports with Nautobot devices and interfaces at that location.
+
+Then delete the stale records in Nautobot.
+
+The GitOps path doesn't have this gap. The Nautobot Operator removes objects that are no longer in its ConfigMaps.
 
 ## Not yet implemented
 
@@ -115,6 +130,7 @@ These are part of the target design but are not in place today:
 - **UCVNI groups in GitOps.** The Nautobot Operator doesn't manage UCVNI groups and their VNI ranges, so each deployment creates them with its own tooling. The target is to author them in the deploy repository and sync them with the Nautobot Operator, like VLAN groups.
 - **VLAN segment ranges from Nautobot.** `NeutronSegmentRange` CRs currently carry literal physnet and VLAN bounds. The target is for the site to derive them from each rack's VLAN group in Nautobot, the way subnet pools derive their CIDRs from prefixes.
 - **A periodic backstop for the VXLAN range.** The `neutron-post-deploy` Job runs only when ArgoCD syncs Neutron.
+- **Pruning in the OpenStack resync.** The resync should also remove Nautobot records whose OpenStack resource no longer exists, so a missed deletion converges like everything else.
 - **undersync reading from Nautobot.** The target is for switch configuration to be rendered from Nautobot's intended state, which closes the loop from Git through Nautobot to the network fabric.
 
 ## Editing the diagrams
