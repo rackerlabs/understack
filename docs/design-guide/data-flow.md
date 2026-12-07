@@ -1,16 +1,15 @@
-# Partition Data Flow
+# Data Flow
 
-This page describes how infrastructure data moves through one UnderStack
-[partition](../deploy-guide/welcome.md#system-division): where each kind of
-data is authored, how it reaches [Nautobot](../deploy-guide/components/nautobot.md),
-and how site clusters consume it. It is written for engineers working on the
-platform.
+This page describes how infrastructure data moves through UnderStack: where
+each kind of data is authored, how it reaches
+[Nautobot](../deploy-guide/components/nautobot.md), and how site clusters
+consume it. It is written for engineers working on the platform.
 
 ## Principles
 
-- **One Nautobot per partition.** The Global cluster runs a single Nautobot that
-  holds everything the partition knows about: every site, rack, IP range, VLAN
-  group and VNI range, plus every device and interface discovered in any site.
+- **One Nautobot for every site.** The Global cluster runs a single Nautobot
+  that holds every site, rack, IP range, VLAN group and VNI range, plus every
+  device and interface discovered in any site.
 - **Every object has exactly one authoritative writer.** Intent is authored in
   Git. Observed state is written by the OpenStack service that owns it. Nautobot
   is the place where both meet, not a place where people edit data by hand.
@@ -25,15 +24,15 @@ platform.
 
 ## Overview
 
-![Data flow within one partition](../assets/diagrams/partition-data-flow.svg)
+![UnderStack data flow overview](../assets/diagrams/data-flow-overview.svg)
 
 Solid arrows are in place today. Dashed arrows are the target design and are
 described under [Not yet implemented](#not-yet-implemented).
 
 There are three paths:
 
-1. **GitOps to Nautobot.** Partition-wide intent goes from the deploy repository
-   into Nautobot.
+1. **GitOps to Nautobot.** Intent goes from the deploy repository into
+   Nautobot.
 2. **OpenStack to Nautobot.** Observed state from each site goes into Nautobot.
 3. **Nautobot to the site.** Each site reads its slice of Nautobot and creates
    the matching Neutron resources.
@@ -60,7 +59,7 @@ source.
 
 ## GitOps to Nautobot
 
-The deploy repository holds partition-wide intent as YAML in ConfigMaps. ArgoCD
+The deploy repository holds intent as YAML in ConfigMaps. ArgoCD
 on the Management cluster applies them to the Global cluster. There the
 [Nautobot Operator](../operator-guide/nautobotop.md) syncs them into Nautobot
 through its API.

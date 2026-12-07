@@ -172,7 +172,6 @@ nav:
     - 'Troubleshooting and Architecture':
       - operator-guide/troubleshooting.md
       - design-guide/architecture.md
-      - design-guide/data-flow.md
       - component-overview.md
       - component-argo-workflows.md
       - component-understack-workflows.md
@@ -243,6 +242,7 @@ nav:
     - contributing/writing-ironic-drivers.md
     - 'Design and Background':
       - openstack-helm.md
+      - design-guide/data-flow.md
       - design-guide/ironic.md
       - design-guide/neutron-networking.md
       - design-guide/argo-workflows.md
