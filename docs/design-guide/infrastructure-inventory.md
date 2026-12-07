@@ -1,6 +1,6 @@
-# DCIM Data Flow
+# Infrastructure Inventory
 
-This page describes how hardware and network data moves through UnderStack to give [Nautobot](../deploy-guide/components/nautobot.md) a complete DCIM picture: sites, racks, devices, interfaces, cables, IP space, VLANs and VNIs, and how they connect. It covers where each kind of data is authored, how it reaches Nautobot, and how site clusters consume it. It is written for engineers working on the platform.
+UnderStack keeps an inventory of its physical infrastructure in [Nautobot](../deploy-guide/components/nautobot.md): sites, racks, devices, interfaces, cables, IP space, VLANs and VNIs, and how they connect. This page describes how that inventory is built and kept current. It covers where each kind of data is authored, how it reaches Nautobot, and how site clusters consume it. It is written for engineers working on the platform.
 
 Other data in the system, such as images, flavors, tenant workloads, secrets and telemetry, is out of scope.
 
@@ -13,7 +13,7 @@ Other data in the system, such as images, flavors, tenant workloads, secrets and
 
 ## Overview
 
-![UnderStack data flow overview](../assets/diagrams/data-flow-overview.svg)
+![Infrastructure inventory overview](../assets/diagrams/infrastructure-inventory-overview.svg)
 
 Solid arrows are in place today. Dashed arrows are the target design and are described under [Not yet implemented](#not-yet-implemented).
 
