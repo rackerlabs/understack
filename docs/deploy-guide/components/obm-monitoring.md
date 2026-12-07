@@ -55,5 +55,10 @@ Optional additions:
 - `Additional overlays or patches`: Pin container images or add site-specific
   parameters, RBAC, or Secrets as the automation grows.
 
-Installing the WorkflowTemplates does not submit a workflow; submission remains
-an explicit, operator-driven step.
+Installing the WorkflowTemplates does not submit a workflow. Automatic monitoring
+after enrollment is controlled by the site's `enroll-server-config` ConfigMap at
+`$CLUSTER_NAME/argo-events-workflows/configmap-enroll-server-config.yaml`, deployed
+by `argo-events-workflows`. Configure its `post_inspection_runbooks` and
+`post_enroll_workflows` lists as described in
+[Enrollment Workflow Configuration](./argo-events-workflows.md#enrollment-workflow-configuration).
+Keeping both lists at `[]` leaves monitoring opt-in for each enrollment.

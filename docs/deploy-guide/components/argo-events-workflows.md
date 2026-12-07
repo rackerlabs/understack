@@ -63,10 +63,14 @@ Configuration values are JSON arrays:
 | `post_inspection_runbooks` (`enroll-server` only) | Ironic runbook names or UUIDs | In list order after inspection and BIOS configuration, before RAID configuration, firmware updates, and making the node available. A failure stops enrollment. |
 | `post_enroll_workflows` | `WorkflowTemplate` names | In parallel after enrollment. A failure fails the post-enrollment step. |
 
-Create the ConfigMap in your deployment overlay. Replace the example names with
-your runbooks and workflow templates; keep the parameter-source label.
+Each site owns `enroll-server-config` in
+`$CLUSTER_NAME/argo-events-workflows/configmap-enroll-server-config.yaml`. Include
+it in that overlay's `kustomization.yaml`. This shared site enrollment configuration
+is deployed by `argo-events-workflows`, independently of `obm-monitoring`.
+Replace the example names with your runbooks and workflow templates; keep the
+parameter-source label.
 
-```yaml title="configmap-enroll-server-config.yaml"
+```yaml title="$CLUSTER_NAME/argo-events-workflows/configmap-enroll-server-config.yaml"
 apiVersion: v1
 kind: ConfigMap
 metadata:
