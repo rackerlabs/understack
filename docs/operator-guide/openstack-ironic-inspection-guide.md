@@ -40,19 +40,16 @@ graph TD
     G --> I[port-bios-name hook]
     G --> J[update-baremetal-port hook]
     G --> K[chassis_model hook]
-    G --> L[node-name-check hook]
 
     H --> M[Set resource_class]
     I --> N[Set port names & PXE flags]
     J --> O[Populate switch connections]
     K --> P[Add chassis trait]
-    L --> Q[Validate node identity]
 
     M --> R[Node Ready]
     N --> R
     O --> R
     P --> R
-    Q --> R
 ```
 
 The Argo workflow [inspect-server](https://github.com/rackerlabs/understack/blob/main/workflows/argo-events/workflowtemplates/inspect-server.yaml) automates this process, running both inspection phases sequentially.
@@ -78,12 +75,9 @@ openstack baremetal node set <NODE_UUID_OR_NAME> --inspect-interface idrac-redfi
 openstack baremetal node inspect <NODE_UUID_OR_NAME> --wait
 ```
 
-**Redfish Inspection Hooks** (configured in `values.yaml`):
-
-```yaml
-redfish:
-  inspection_hooks: "validate-interfaces,ports,port-bios-name,architecture,pci-devices,resource-class"
-```
+**Redfish Inspection Hooks** (`[redfish] inspection_hooks`; see
+[Inspection Hooks](../design-guide/ironic.md#inspection-hooks) for the
+default list, its order and why each hook is enabled):
 
 | Hook | Description |
 |------|-------------|
@@ -91,8 +85,11 @@ redfish:
 | `ports` | Creates Ironic port objects from Redfish ethernet interfaces |
 | `port-bios-name` | Sets port name and `extra.bios_name` from Redfish interface identity (e.g., "NIC.Integrated.1-1") |
 | `architecture` | Detects CPU architecture (x86_64, aarch64) |
-| `pci-devices` | Discovers PCI devices (GPUs, NICs, storage controllers) |
+| `pci-devices` | Counts `[inspector] pci_device_alias` PCI devices into capabilities (none configured by default) |
+| `accelerators` | Sets `properties.accelerators` from known accelerator PCI devices |
 | `resource-class` | Matches hardware specs against device-types to set the node's resource class |
+| `chassis_model` | Adds the `CUSTOM_CHASSIS_` trait for the chassis model |
+| `pci-device-capabilities` | Adds a capability per configured PCI device present |
 
 ### Agent (In-Band)
 
@@ -110,23 +107,20 @@ openstack baremetal node set <NODE_UUID_OR_NAME> --inspect-interface agent
 openstack baremetal node inspect <NODE_UUID_OR_NAME> --wait
 ```
 
-**Agent Inspection Hooks** (configured in `values.yaml`):
-
-```yaml
-inspector:
-  extra_kernel_params: ipa-collect-lldp=1
-  hooks: "ramdisk-error,validate-interfaces,architecture,pci-devices,validate-interfaces,parse-lldp,resource-class,update-baremetal-port"
-```
+**Agent Inspection Hooks** (`[inspector] hooks`, with
+`extra_kernel_params: ipa-collect-lldp=1`; see
+[Inspection Hooks](../design-guide/ironic.md#inspection-hooks) for the
+default list and order):
 
 | Hook | Description |
 |------|-------------|
 | `ramdisk-error` | Reports errors from the IPA ramdisk |
 | `validate-interfaces` | Validates discovered network interfaces |
 | `architecture` | Detects CPU architecture |
-| `pci-devices` | Discovers PCI devices |
+| `pci-devices` | Counts `[inspector] pci_device_alias` PCI devices into capabilities (none configured by default) |
 | `parse-lldp` | Parses LLDP TLVs to extract switch connection info (switch name, port, chassis ID) |
-| `resource-class` | Matches hardware specs against device-types to set the node's resource class |
-| `update-baremetal-port` | Updates port `local_link_connection` and `physical_network` from LLDP data |
+| `update-baremetal-port` | Updates port `local_link_connection`, `physical_network`, `category` and `pxe_enabled` from LLDP data |
+| `chassis_model` | Adds the `CUSTOM_CHASSIS_` trait for the chassis model |
 
 ---
 
@@ -169,11 +163,17 @@ The `port-bios-name` hook sets port naming and PXE boot configuration based on R
 
 **What it does:**
 
-1. Sets `extra.bios_name` on each port from Redfish interface data
+1. Sets `extra.bios_name` on each port from Redfish interface data (the
+   interface name, e.g. `NIC.Integrated.1-1`), removing it from ports whose
+   MAC isn't in the inventory
 2. Sets the port `name` as `{node_name}:{bios_name}`
-3. Determines PXE boot eligibility using naming heuristics (matches common PXE interface naming patterns)
-4. Sets `pxe_enabled` flag on the appropriate port
-5. For PXE ports, sets placeholder values for `physical_network` and `local_link_connection` if not already populated
+3. Clears `pxe_enabled` on ports with no `physical_network`. The `ports` hook
+   sets it on every port it creates, and a port UnderStack meant to PXE boot
+   always has a `physical_network`.
+4. If no port is left PXE-enabled (a newly enrolled node), picks one port and
+   sets `pxe_enabled=True`, `physical_network=enrol` and a placeholder
+   `local_link_connection` (`switch_info: "None"`), so Neutron can bind the
+   provisioning port and the node can boot the agent
 
 ### Update Baremetal Port Hook
 
@@ -196,11 +196,22 @@ The `update-baremetal-port` hook populates port attributes from LLDP data discov
    }
    ```
 
-3. Determines `physical_network` based on switch naming conventions and VLAN group mapping
+3. Determines `physical_network` based on switch naming conventions and VLAN
+   group mapping. Only `-network` and `-storage` VLAN groups are kept; any
+   other (such as `-storage-appliance`) leaves `physical_network` unset.
 
 4. Sets port `category` for specialized networks (e.g., "storage" for storage network connections)
 
-5. Adds node traits based on VLAN group connections (e.g., `CUSTOM_STORAGE_SWITCH` when connected to storage switches)
+5. Sets `pxe_enabled` only on the port connected to the first switch
+   (naturally sorted by name) of each `-network` VLAN group
+
+6. Adds node traits based on VLAN group connections (e.g., `CUSTOM_STORAGE_SWITCH` when connected to storage switches)
+
+If any parsed LLDP data exists, ports missing from it have
+`local_link_connection`, `physical_network`, `category` and `pxe_enabled`
+cleared. If no parsed LLDP data exists for the node, the hook returns without
+changing any ports or traits, preserving existing connections and any `enrol`
+placeholder.
 
 #### VLAN Group Configuration
 
@@ -208,7 +219,7 @@ Switch suffixes are mapped to VLAN groups based on naming conventions:
 
 | Switch Suffix | VLAN Group |
 |---------------|------------|
-| `-1`, `-2` | network |
+| `-1` to `-9` | network |
 | `-1f`, `-2f` | storage |
 | `-3f`, `-4f` | storage-appliance |
 | `-1d` | bmc |
@@ -230,33 +241,46 @@ other `CUSTOM_CHASSIS_` trait and leaves all other traits untouched.
 
 This trait enables [flavor definitions](../design-guide/flavors.md) to target specific hardware models. See [hardware traits](../design-guide/hardware-traits.md) for more on how traits work.
 
-### Node Name Check Hook
+### PCI Device Capabilities Hook
 
-The `node-name-check` hook validates that the node identity matches the expected hardware.
+The `pci-device-capabilities` hook adds a node capability for each configured
+PCI device the inventory has, so flavors can target nodes by card.
 
 **What it does:**
 
-1. Expects node names to follow the format: `{Manufacturer}_{SerialNumber}`
-2. Extracts the serial number from inspection data (`system_vendor.sku` or `serial_number`)
-3. Compares against the expected serial number from the node name
-4. Raises an error if there's a mismatch, requiring operator intervention
+If the inventory's `pci_devices` field is missing or empty, the hook returns
+without changing capabilities. Otherwise, it:
+
+1. Counts the inventory's PCI devices whose `vendor_id:product_id` is a key of
+   `[ironic_understack] pci_device_capabilities`
+2. Sets the capability `pci_device_<name>:<count>` for each one found
+   (e.g. `pci_device_amd_gpu_mi350p:2`)
+3. Removes `pci_device_` capabilities for devices no longer present
+
+The mapping is empty by default. With nonempty PCI inventory, an empty mapping
+causes the hook to remove any existing `pci_device_` capabilities and add none.
+Missing or empty PCI inventory preserves those capabilities, even with an
+empty mapping.
+
+### Node Name Check Hook
+
+The `node-name-check` hook validates that the node identity matches the expected hardware.
+It isn't enabled in any of the default hook lists.
+
+**What it does:**
+
+1. Expects node names to follow the format `{Manufacturer}_{SerialNumber}`,
+   using `system_vendor.manufacturer` as reported (e.g. `Dell Inc._ABC1234`)
+2. Reads the serial number from `system_vendor.serial_number` only (not `sku`)
+3. Fails inspection if either is missing, or if the node name doesn't match
 
 **Use case**: This hook detects hardware replacements. If a server's motherboard is replaced (changing the serial number), the hook will fail inspection, alerting operators that the node identity has changed and requires review.
 
 ### Hook Execution Order
 
-Inspection hooks execute in a defined order based on their dependencies:
-
-1. **port-bios-name**: Sets initial port attributes from Redfish data
-2. **update-baremetal-port**: Enriches ports with LLDP-based switch connection data
-3. **resource-class**: Matches device type and sets resource class
-4. **chassis_model**: Adds chassis model trait
-5. **node-name-check**: Validates node identity
-
-Some hooks have explicit dependencies:
-
-* `update-baremetal-port` requires `validate-interfaces` and `parse-lldp` to run first
-* `port-bios-name` requires the `ports` hook to run first
+Hooks run in the order their list gives, one list per inspect interface. See
+[Inspection Hooks](../design-guide/ironic.md#inspection-hooks) for the default
+lists, their order and the dependencies between hooks.
 
 ---
 
@@ -296,6 +320,7 @@ Inspection hooks are configured in the Ironic configuration. Key settings in `ir
 |---------|---------|-------------|
 | `device_types_dir` | `/var/lib/understack/device-types` | Directory containing device type YAML definitions |
 | `switch_name_vlan_group_mapping` | See VLAN table above | Maps switch suffixes to VLAN group names |
+| `pci_device_capabilities` | `{}` | Maps PCI device IDs (`vendor:product`) to capability names for `pci-device-capabilities` |
 
 ---
 
