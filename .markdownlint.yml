@@ -47,3 +47,8 @@ MD041: true
 # <!-- markdownlint-restore -->
 MD046:
     style: fenced
+
+# MD060 - Table column style
+# Requires consistent spacing around table pipes. Many existing tables mix
+# compact and aligned styles, so this is disabled rather than reformatting them.
+MD060: false

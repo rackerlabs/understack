@@ -1,6 +1,6 @@
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.5.0
+    rev: v6.0.0
     hooks:
       - id: trailing-whitespace
         exclude: '\.patch'
@@ -20,12 +20,12 @@ repos:
         files: properdocs.yml
       - id: check-symlinks
   - repo: https://github.com/adrienverge/yamllint
-    rev: v1.33.0
+    rev: v1.38.0
     hooks:
       - id: yamllint
         args: [-c, .yamllint.yaml]
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.28.4
+    rev: 0.40.0
     hooks:
       - id: check-jsonschema
         name: validate argo workflows / workflowtemplates
@@ -34,12 +34,12 @@ repos:
           - schema/argo-workflows.json
         files: "workflows/argo-events/workflowtemplates/.*.(yml|yaml)$"
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.42.0
+    rev: v0.50.1
     hooks:
       - id: markdownlint
         files: '^docs/'
   - repo: https://github.com/crate-ci/typos
-    rev: v1.26.8
+    rev: v1.53.0
     hooks:
       - id: typos
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -49,10 +49,14 @@ repos:
         args: [--fix]
       - id: ruff-format
   - repo: https://github.com/ansible/ansible-lint
-    rev: v25.9.2
+    rev: v26.11.1
     hooks:
       - id: ansible-lint
-        entry: "sh -c 'cd ansible && python3 -m ansiblelint -v --force-color'"
+        # git exports GIT_DIR (in worktrees) and GIT_INDEX_FILE to commit
+        # hooks. ansible-galaxy's git clone of the openstack.cloud collection
+        # inherits them, so its checkout fails against this repo and rewrites
+        # this repo's index. Unset them before running ansible-lint.
+        entry: "sh -c 'unset GIT_DIR GIT_INDEX_FILE && cd ansible && python3 -m ansiblelint -v --force-color'"
         verbose: true
         always_run: false
         additional_dependencies:
@@ -61,23 +65,31 @@ repos:
         files: '^ansible/.*'
   - repo: https://github.com/astral-sh/uv-pre-commit
     # uv version.
-    rev: 0.7.13
+    rev: 0.13.13
+    # Only projects that commit a uv.lock are listed; the OpenStack plugins
+    # (cinder, ironic, neutron, nova) gitignore theirs. The upstream hook only
+    # matches files at the repo root, so each entry sets its own files pattern.
     hooks:
       - id: uv-lock
-        name: cinder-understack
-        args: ["-D", "python/cinder-understack"]
+        name: uv-lock diff-nautobot-understack
+        args: ["--directory", "python/diff-nautobot-understack"]
+        files: '^python/diff-nautobot-understack/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: diff-nautobot-understack
-        args: ["-D", "python/diff-nautobot-understack"]
+        name: uv-lock kubectl-us
+        args: ["--directory", "python/kubectl-us"]
+        files: '^python/kubectl-us/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: ironic-understack
-        args: ["-D", "python/ironic-understack"]
+        name: uv-lock openstack-sync
+        args: ["--directory", "python/openstack-sync"]
+        files: '^python/openstack-sync/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: neutron-understack
-        args: ["-D", "python/neutron-understack"]
+        name: uv-lock understack-tests
+        args: ["--directory", "python/understack-tests"]
+        files: '^python/understack-tests/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: understack-workflows
-        args: ["-D", "python/understack-workflows"]
+        name: uv-lock understack-workflows
+        args: ["--directory", "python/understack-workflows"]
+        files: '^python/understack-workflows/(uv\.lock|pyproject\.toml)$'
   - repo: https://github.com/renovatebot/pre-commit-hooks
     rev: 40.8.1
     hooks:
@@ -87,7 +99,7 @@ repos:
         # and undercloud-deploy extend
         files: '(^|/)\.?renovate(?:rc)?(?:\.json5?)?$|^\.github/renovate/.+\.json5?$'
   - repo: https://github.com/RobertCraigie/pyright-python
-    rev: v1.1.408
+    rev: v1.1.414
     hooks:
     - id: pyright
       files: '^python/understack-workflows/'
