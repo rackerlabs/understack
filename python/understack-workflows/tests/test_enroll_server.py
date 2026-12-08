@@ -704,10 +704,29 @@ def test_post_inspection_runbook_rejects_ineligible_node(mocker, traits):
     client.get_runbook.return_value = SimpleNamespace(uuid="runbook-123", traits=traits)
     client.get_node_traits.return_value = ["CUSTOM_DELL"]
     node = cast(Node, SimpleNamespace(uuid="node-123"))
+    client.get_node.return_value = SimpleNamespace(
+        maintenance=False, provision_state="manageable"
+    )
 
     with pytest.raises(ValueError, match=r"traits metadata|matching node trait"):
-        enroll_server.ironic_node.run_post_inspection_runbook(node, "post-inspection")
+        enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
 
+    client.get_runbook.assert_called_once_with("first")
+    client.set_node_provision_state.assert_not_called()
+
+
+def test_post_inspection_runbooks_reject_missing_runbook(mocker):
+    client = mocker.patch.object(enroll_server.ironic_node, "IronicClient").return_value
+    client.get_runbook.side_effect = ironic_exceptions.NotFound()
+    client.get_node.return_value = SimpleNamespace(
+        maintenance=False, provision_state="manageable"
+    )
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+
+    with pytest.raises(ironic_exceptions.NotFound):
+        enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
+
+    client.get_runbook.assert_called_once_with("first")
     client.set_node_provision_state.assert_not_called()
 
 
@@ -751,13 +770,50 @@ def test_post_inspection_runbooks_reject_invalid_cli(value):
         enroll_server.parse_runbooks(value)
 
 
-def test_post_inspection_runbooks_stop_on_failure(mocker):
-    maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
-    mocker.patch.object(
-        enroll_server.ironic_node,
-        "refresh",
-        return_value=SimpleNamespace(provision_state="clean failed"),
+@pytest.mark.parametrize(
+    ("state", "maintenance", "fault", "reason", "failure", "expected_error"),
+    [
+        ("manageable", False, None, None, None, "runbook failed"),
+        ("clean failed", False, None, None, None, None),
+        ("clean failed", False, None, None, "manage", "manage failed"),
+        (
+            "clean failed",
+            True,
+            "clean failure",
+            "runbook failed",
+            None,
+            "runbook failed",
+        ),
+        ("clean failed", True, None, "operator hold", None, "runbook failed"),
+        (
+            "clean failed",
+            True,
+            "clean failure",
+            "operator hold",
+            None,
+            "runbook failed",
+        ),
+        ("clean failed", True, "clean failure", None, None, "runbook failed"),
+        ("manageable", True, None, "operator hold", None, "runbook failed"),
+        ("cleaning", False, None, None, None, "runbook failed"),
+        ("clean wait", False, None, None, None, "runbook failed"),
+        ("servicing", False, None, None, None, "runbook failed"),
+        ("service failed", False, None, None, None, "runbook failed"),
+    ],
+)
+def test_post_inspection_runbook_failure_handling(
+    mocker, caplog, state, maintenance, fault, reason, failure, expected_error
+):
+    current = SimpleNamespace(
+        uuid="node-123",
+        provision_state=state,
+        maintenance=maintenance,
+        fault=fault,
+        maintenance_reason=reason,
+        last_error="runbook failed",
     )
+    mocker.patch.object(enroll_server.ironic_node, "refresh", return_value=current)
+    set_maintenance = mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
     node = SimpleNamespace(
         maintenance=False,
         uuid="node-123",
@@ -779,17 +835,25 @@ def test_post_inspection_runbooks_stop_on_failure(mocker):
     )
     mocker.patch.object(enroll_server, "agent_inspection")
     mocker.patch.object(enroll_server, "update_dell_bios_settings")
-    runbook = mocker.patch.object(
-        enroll_server.ironic_node,
-        "run_post_inspection_runbook",
-        side_effect=RuntimeError("clean failed"),
+
+    events = MagicMock()
+    mocker.patch.object(
+        enroll_server.ironic_node, "run_post_inspection_runbook", events.runbook
     )
+    events.runbook.side_effect = [
+        ironic_exc.StateTransitionFailed("runbook failed"),
+        None,
+        None,
+    ]
+    mocker.patch.object(enroll_server.ironic_node, "clear_maintenance", events.clear)
+    mocker.patch.object(enroll_server.ironic_node, "transition", events.transition)
+    if failure == "manage":
+        events.transition.side_effect = RuntimeError("manage failed")
     raid = mocker.patch.object(enroll_server, "configure_raid")
     firmware = mocker.patch.object(enroll_server.ironic_node, "apply_firmware_updates")
-    transition = mocker.patch.object(enroll_server.ironic_node, "transition")
 
-    with pytest.raises(RuntimeError, match="clean failed"):
-        enroll_server.enroll(
+    def run_enrollment():
+        return enroll_server.enroll(
             ip_address="10.0.0.10",
             firmware_update=True,
             raid_configure=True,
@@ -798,11 +862,88 @@ def test_post_inspection_runbooks_stop_on_failure(mocker):
             post_inspection_runbooks=["first", "second"],
         )
 
+    if expected_error:
+        expected_type = (
+            RuntimeError
+            if maintenance or failure == "manage"
+            else ironic_exc.StateTransitionFailed
+        )
+        with pytest.raises(expected_type, match=expected_error):
+            run_enrollment()
+        raid.assert_not_called()
+        firmware.assert_not_called()
+        if current.maintenance:
+            set_maintenance.assert_not_called()
+            assert current.maintenance_reason == reason
+            assert current.fault == fault
+        elif state in ("cleaning", "clean wait", "servicing"):
+            set_maintenance.assert_not_called()
+        else:
+            set_maintenance.assert_called_once_with(node, f"enroll: {expected_error}")
+    else:
+        assert run_enrollment() == node.uuid
+        set_maintenance.assert_not_called()
+        raid.assert_called_once_with(node, {})
+        firmware.assert_called_once_with(node)
+
+    expected = [call.runbook(node, "first")]
+    if state == "clean failed" and not maintenance:
+        expected.append(
+            call.transition(current, target_state="manage", expected_state="manageable")
+        )
+    if not expected_error:
+        expected.extend(
+            [
+                call.runbook(node, "first"),
+                call.runbook(node, "second"),
+                call.transition(
+                    node, target_state="provide", expected_state="available"
+                ),
+            ]
+        )
+    assert events.mock_calls == expected
+    failure_logs = [
+        record
+        for record in caplog.records
+        if "Post-inspection runbook first failed" in record.getMessage()
+    ]
+    assert len(failure_logs) == 1
+    assert failure_logs[0].levelname == "ERROR"
+    assert failure_logs[0].exc_info is not None
+    assert "node-123" in failure_logs[0].getMessage()
+
+
+def test_runbook_failure_preserves_operator_maintenance_without_reason(mocker):
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+    current = SimpleNamespace(maintenance=False)
+
+    def fail_runbook(*args):
+        # An operator enables maintenance without a reason while cleaning runs.
+        current.maintenance = True
+        current.maintenance_reason = None
+        # Ironic then records the cleaning failure, filling the empty reason.
+        current.provision_state = "clean failed"
+        current.fault = "clean failure"
+        current.last_error = "runbook failed"
+        current.maintenance_reason = current.last_error
+        raise ironic_exc.StateTransitionFailed("runbook failed")
+
+    runbook = mocker.patch.object(
+        enroll_server.ironic_node,
+        "run_post_inspection_runbook",
+        side_effect=fail_runbook,
+    )
+    mocker.patch.object(enroll_server.ironic_node, "refresh", return_value=current)
+    clear = mocker.patch.object(enroll_server.ironic_node, "clear_maintenance")
+    manage = mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+
+    with pytest.raises(RuntimeError, match="runbook failed"):
+        enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
+
     runbook.assert_called_once_with(node, "first")
-    maintenance.assert_called_once_with(node, "enroll: clean failed")
-    raid.assert_not_called()
-    firmware.assert_not_called()
-    transition.assert_not_called()
+    clear.assert_not_called()
+    manage.assert_not_called()
+    assert current.maintenance is True
 
 
 def test_main_emits_node_uuid_only_after_success(mocker, tmp_path):
@@ -863,7 +1004,7 @@ def test_manageable_failure_records_reason_and_preserves_error(mocker):
     mocker.patch.object(
         enroll_server.ironic_node,
         "refresh",
-        return_value=SimpleNamespace(provision_state="enroll"),
+        return_value=SimpleNamespace(provision_state="enroll", maintenance=False),
     )
 
     with pytest.raises(RuntimeError, match="failed"):
@@ -889,7 +1030,7 @@ def test_update_failure_records_reason_and_stops_enrollment(mocker):
     mocker.patch.object(
         enroll_server.ironic_node,
         "refresh",
-        return_value=SimpleNamespace(provision_state="manageable"),
+        return_value=SimpleNamespace(provision_state="manageable", maintenance=False),
     )
     destructive_enroll = mocker.patch.object(enroll_server, "do_destructive_enroll")
 
@@ -1081,7 +1222,7 @@ def _enroll_timing_out_in_provide(mocker, state_after_timeout):
         ironic_exc.StateTransitionTimeout("timed out waiting for available")
     )
     client.get_node.return_value = SimpleNamespace(
-        uuid=node.uuid, provision_state=state_after_timeout
+        uuid=node.uuid, provision_state=state_after_timeout, maintenance=False
     )
     mocker.patch.object(
         enroll_server,
@@ -1095,7 +1236,9 @@ def _enroll_timing_out_in_provide(mocker, state_after_timeout):
     with pytest.raises(ironic_exc.StateTransitionTimeout):
         enroll_server.enroll("10.0.0.10", False, False, None, None, [])
 
-    client.get_node.assert_called_once_with(node.uuid, fields=["provision_state"])
+    client.get_node.assert_called_once_with(
+        node.uuid, fields=["provision_state", "maintenance"]
+    )
     return node, maintenance
 
 
@@ -1166,7 +1309,7 @@ def _enroll_with_bmc_password(mocker, **failure):
     mocker.patch.object(
         enroll_server.ironic_node,
         "refresh",
-        return_value=SimpleNamespace(provision_state="manageable"),
+        return_value=SimpleNamespace(provision_state="manageable", maintenance=False),
     )
     mocker.patch.object(enroll_server.ironic_node, "make_manageable")
     mocker.patch.object(enroll_server, "do_destructive_enroll")
@@ -1239,3 +1382,78 @@ def test_maintenance_reason_ignores_empty_secrets():
     reason = enroll_server.maintenance_reason(RuntimeError("boom"), [None, ""])
 
     assert reason == "enroll: boom"
+
+
+def test_non_cleaning_error_is_not_recovered_from_clean_failed(mocker):
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "run_post_inspection_runbook",
+        side_effect=ValueError("no matching node trait"),
+    )
+    refresh = mocker.patch.object(enroll_server.ironic_node, "refresh")
+    manage = mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+
+    with pytest.raises(ValueError, match="no matching node trait"):
+        enroll_server.run_post_inspection_runbooks(node, ["first"])
+
+    refresh.assert_not_called()
+    manage.assert_not_called()
+
+
+def test_runbook_retry_failure_stops_enrollment(mocker):
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+    runbook = mocker.patch.object(
+        enroll_server.ironic_node,
+        "run_post_inspection_runbook",
+        side_effect=ironic_exc.StateTransitionFailed("again"),
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        return_value=SimpleNamespace(maintenance=False, provision_state="clean failed"),
+    )
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+
+    with pytest.raises(ironic_exc.StateTransitionFailed, match="again"):
+        enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
+
+    assert runbook.call_count == 2
+
+
+def test_runbook_failure_survives_refresh_error(mocker):
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "run_post_inspection_runbook",
+        side_effect=ironic_exc.StateTransitionFailed("runbook failed"),
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node, "refresh", side_effect=RuntimeError("API down")
+    )
+
+    with pytest.raises(ironic_exc.StateTransitionFailed, match="runbook failed"):
+        enroll_server.run_post_inspection_runbooks(node, ["first"])
+
+
+def test_runbook_retry_failure_with_maintenance_gives_operator_message(mocker):
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+    runbook = mocker.patch.object(
+        enroll_server.ironic_node,
+        "run_post_inspection_runbook",
+        side_effect=ironic_exc.StateTransitionFailed("again"),
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node,
+        "refresh",
+        side_effect=[
+            SimpleNamespace(maintenance=False, provision_state="clean failed"),
+            SimpleNamespace(maintenance=True, provision_state="clean failed"),
+        ],
+    )
+    mocker.patch.object(enroll_server.ironic_node, "make_manageable")
+
+    with pytest.raises(RuntimeError, match="clear maintenance"):
+        enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
+
+    assert runbook.call_count == 2
