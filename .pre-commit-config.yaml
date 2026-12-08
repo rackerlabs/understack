@@ -66,22 +66,30 @@ repos:
   - repo: https://github.com/astral-sh/uv-pre-commit
     # uv version.
     rev: 0.13.13
+    # Only projects that commit a uv.lock are listed; the OpenStack plugins
+    # (cinder, ironic, neutron, nova) gitignore theirs. The upstream hook only
+    # matches files at the repo root, so each entry sets its own files pattern.
     hooks:
       - id: uv-lock
-        name: cinder-understack
-        args: ["-D", "python/cinder-understack"]
+        name: uv-lock diff-nautobot-understack
+        args: ["--directory", "python/diff-nautobot-understack"]
+        files: '^python/diff-nautobot-understack/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: diff-nautobot-understack
-        args: ["-D", "python/diff-nautobot-understack"]
+        name: uv-lock kubectl-us
+        args: ["--directory", "python/kubectl-us"]
+        files: '^python/kubectl-us/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: ironic-understack
-        args: ["-D", "python/ironic-understack"]
+        name: uv-lock openstack-sync
+        args: ["--directory", "python/openstack-sync"]
+        files: '^python/openstack-sync/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: neutron-understack
-        args: ["-D", "python/neutron-understack"]
+        name: uv-lock understack-tests
+        args: ["--directory", "python/understack-tests"]
+        files: '^python/understack-tests/(uv\.lock|pyproject\.toml)$'
       - id: uv-lock
-        name: understack-workflows
-        args: ["-D", "python/understack-workflows"]
+        name: uv-lock understack-workflows
+        args: ["--directory", "python/understack-workflows"]
+        files: '^python/understack-workflows/(uv\.lock|pyproject\.toml)$'
   - repo: https://github.com/renovatebot/pre-commit-hooks
     rev: 40.8.1
     hooks:
