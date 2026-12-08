@@ -52,3 +52,6 @@ python/cinder-understack/uv.lock
 python/ironic-understack/uv.lock
 python/neutron-understack/uv.lock
 python/nova-understack/uv.lock
+
+# ansible-lint installs ansible/requirements.yml collections here
+.ansible/
