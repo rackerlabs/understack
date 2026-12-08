@@ -123,3 +123,90 @@ certificates. Ironic masks `nxos_password` in API responses like any other
 
 To use it, add `cisco_nxos` to `enabled_hardware_types`,
 `enabled_firmware_interfaces`, and `enabled_inspect_interfaces`.
+
+## Inspection Hooks
+
+Inspection hooks run on the data an inspect interface collects, in the order
+they're listed. Each inspect interface has its own list, set in
+`components/ironic/values.yaml`; a site can override any of them in its own
+Ironic values. A hook that names `dependencies` refuses to load unless those
+hooks come earlier in the same list; otherwise order is up to the list. Before
+any hook's main step runs, every hook gets a preprocess step, which only
+`ramdisk-error` uses.
+
+UnderStack's hooks live in `python/ironic-understack` and are registered as
+`ironic.inspection.hooks` entry points. The
+[inspection guide](../operator-guide/openstack-ironic-inspection-guide.md#understack-inspection-hooks)
+describes what each one does in detail.
+
+### Redfish (`[redfish] inspection_hooks`)
+
+Used by the `redfish` and `idrac-redfish` inspect interfaces. These run when
+inspecting a server through its BMC, without booting it.
+
+```text
+validate-interfaces,ports,port-bios-name,architecture,pci-devices,accelerators,resource-class,chassis_model,pci-device-capabilities
+```
+
+| Order | Hook | Source | Why it's enabled |
+|-------|------|--------|------------------|
+| 1 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data from the inventory. `ports` depends on it. |
+| 2 | `ports` | Ironic | Creates a baremetal port for every interface (`[inspector] add_ports = all`) and deletes ports whose MAC is no longer in the inventory (`keep_ports = present`). Redfish inspection is where server ports come from. |
+| 3 | `port-bios-name` | UnderStack | Names each port `<node>:<bios name>` and sets `extra.bios_name`. It clears the PXE flag `ports` sets on new ports. If no port is left PXE-enabled, it gives one port an `enrol` placeholder so the node can boot the agent. It depends on `ports`. |
+| 4 | `architecture` | Ironic | Sets `properties.cpu_arch`. |
+| 5 | `pci-devices` | Ironic | Counts PCI devices into capabilities, but only for `[inspector] pci_device_alias` entries. UnderStack sets none, so it does nothing by default; `pci-device-capabilities` does this job. |
+| 6 | `accelerators` | Ironic | Sets `properties.accelerators` from the PCI devices Ironic's known-accelerators list matches. |
+| 7 | `resource-class` | UnderStack | Matches the hardware against the [device types](device-types.md) and sets the node's resource class, clearing it if nothing matches. Inspection fails if the inventory lacks memory, disks or CPU. |
+| 8 | `chassis_model` | UnderStack | Sets the `CUSTOM_CHASSIS_<MANUFACTURER>_<MODEL>` trait. |
+| 9 | `pci-device-capabilities` | UnderStack | Sets a `pci_device_<name>` capability for each `[ironic_understack] pci_device_capabilities` device present. Empty by default; sites list their GPUs and other cards. |
+
+Why this order:
+
+- `validate-interfaces`, `ports` and `port-bios-name` must come in that order:
+  each depends on the one before it.
+- The hooks from `architecture` on don't depend on each other or on the
+  ports, so their order among themselves doesn't matter. They follow the port
+  hooks so that the ports are created and named even when a later hook fails
+  inspection (`resource-class` and `chassis_model` fail it on an incomplete
+  inventory).
+
+### Agent (`[inspector] hooks`)
+
+Used by the `agent` inspect interface. These run when the server boots the
+Ironic Python Agent (IPA). Agent inspection runs after redfish inspection
+mainly to collect LLDP (`extra_kernel_params: ipa-collect-lldp=1`), which
+gives the switch names redfish doesn't.
+
+```text
+ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp,update-baremetal-port,chassis_model
+```
+
+| Order | Hook | Source | Why it's enabled |
+|-------|------|--------|------------------|
+| 1 | `ramdisk-error` | Ironic | Fails inspection if IPA reported an error. It acts in the preprocess step, so its position doesn't matter. |
+| 2 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data. `update-baremetal-port` depends on it. |
+| 3 | `architecture` | Ironic | Sets `properties.cpu_arch`, as in the redfish list. |
+| 4 | `pci-devices` | Ironic | Does nothing by default, as in the redfish list. |
+| 5 | `parse-lldp` | Ironic | Decodes IPA's raw LLDP TLVs into `plugin_data['parsed_lldp']`, including the switch system name. `update-baremetal-port` depends on it. |
+| 6 | `update-baremetal-port` | UnderStack | Sets each port's `local_link_connection`, `physical_network`, `category` and `pxe_enabled` from LLDP, and the `CUSTOM_<GROUP>_SWITCH` traits. If any parsed LLDP data exists, ports missing from it have those port attributes cleared. With no parsed LLDP data, ports and traits are left untouched. |
+| 7 | `chassis_model` | UnderStack | Sets the chassis trait, as in the redfish list. |
+
+Why this order:
+
+- `validate-interfaces` and `parse-lldp` must come before
+  `update-baremetal-port`, which depends on both.
+- There's no `ports` hook: the ports already exist from redfish inspection,
+  and agent inspection only updates them. There's no `resource-class` either,
+  since redfish inspection sets it.
+
+### Cisco NX-OS (`[cisco_nxos] inspection_hooks`)
+
+Used by the [`cisco_nxos`](#cisco_nxos) inspect interface. Empty: the standard
+hooks expect a server's inventory.
+
+### Not enabled by default
+
+- `node-name-check` (UnderStack) fails inspection unless the node is named
+  `<manufacturer>_<serial number>`, using the inventory's manufacturer as
+  reported (`Dell Inc._<serial>`). No list enables it, and it would fail
+  nodes named the usual way (`Dell-<serial>`).
