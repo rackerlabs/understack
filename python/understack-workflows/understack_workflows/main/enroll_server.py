@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
 
+from ironicclient import exc as ironic_exc
 from ironicclient.v1.node import Node
 
 from understack_workflows import helpers
@@ -92,7 +93,16 @@ def main() -> None:
       mode for cleaning and provisioning (we prefer PXE-based booting over
       virtual media, for performance reasons).
 
-    - Optionally execute post-inspection runbooks in the supplied order.
+    - Run configured post-inspection runbooks in order. Log each failure.
+      After a runbook failure:
+      - Maintenance on: preserve maintenance and stop enrollment.
+      - Maintenance off: check the node state:
+        - 'clean failed': move to 'manageable' and retry the runbook once.
+        - Any other state, including 'manageable': stop enrollment.
+        - Failed recovery or failed retry: stop enrollment.
+      Setup errors (missing runbook, trait mismatch) stop enrollment.
+      Cleaning-step failures normally enable maintenance and require an
+      operator to clear it before re-enrollment.
 
     - Optionally configure RAID.
 
@@ -103,7 +113,7 @@ def main() -> None:
     - If the node is in maintenance from a previous failed enrollment, clear
       it. If it is in maintenance for any other reason, refuse to proceed.
 
-    - If any step after the node is found or created fails, put the node into
+    - If enrollment fails after the node is found or created, put the node into
       maintenance mode with the failure as the reason, unless Ironic is still
       working on it (e.g. our wait timed out during cleaning).
     """
@@ -215,7 +225,7 @@ def record_failure(node: Node, exc: Exception, secrets: Iterable[str | None]) ->
     The failure may just be our own wait timing out while Ironic is still
     working on the node (e.g. cleaning after "provide" is in "clean wait").
     Maintenance would stall that operation, so we re-fetch the node and leave
-    it alone if it is still in progress.
+    it alone if it is still in progress or already in maintenance.
 
     Anyone with read access to the node can see the reason, so it is built by
     maintenance_reason(), which scrubs ``secrets`` out of it.
@@ -224,9 +234,14 @@ def record_failure(node: Node, exc: Exception, secrets: Iterable[str | None]) ->
     """
     try:
         reason = maintenance_reason(exc, secrets)
-        provision_state = ironic_node.refresh(
-            node, fields=["provision_state"]
-        ).provision_state
+        current = ironic_node.refresh(node, fields=["provision_state", "maintenance"])
+        if current.maintenance:
+            logger.warning(
+                "[node:%s] Preserving existing maintenance after enrollment failure",
+                node.uuid,
+            )
+            return
+        provision_state = current.provision_state
         if provision_state in IN_PROGRESS_STATES:
             logger.warning(
                 "[node:%s] Not setting maintenance after enrollment failure because "
@@ -322,8 +337,7 @@ def do_destructive_enroll(
 
     update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
 
-    for runbook in post_inspection_runbooks:
-        ironic_node.run_post_inspection_runbook(node, runbook)
+    run_post_inspection_runbooks(node, post_inspection_runbooks)
 
     if raid_configure:
         configure_raid(node, inventory)
@@ -336,6 +350,54 @@ def do_destructive_enroll(
         ironic_node.apply_firmware_updates(node)
 
     ironic_node.transition(node, target_state="provide", expected_state="available")
+
+
+def run_post_inspection_runbooks(
+    node: Node, post_inspection_runbooks: list[str]
+) -> None:
+    """Run configured runbooks, stopping enrollment if one cannot complete.
+
+    Only a cleaning failure (StateTransitionFailed) is recovered. Setup errors
+    such as a missing runbook or a trait mismatch propagate unchanged.
+
+    Cleaning-step failures normally enable maintenance. Preserve it and stop;
+    an operator must clear it before re-enrollment. A 'clean failed' node with
+    maintenance off failed before any step ran (e.g. cleaning preparation), so
+    it is moved to 'manageable' and the runbook is retried once.
+    """
+    for runbook in post_inspection_runbooks:
+        for attempt in (1, 2):
+            try:
+                ironic_node.run_post_inspection_runbook(node, runbook)
+                break
+            except ironic_exc.StateTransitionFailed as exc:
+                logger.exception(
+                    "[node:%s] Post-inspection runbook %s failed (attempt %d)",
+                    node.uuid,
+                    runbook,
+                    attempt,
+                )
+                try:
+                    current = ironic_node.refresh(node)
+                except Exception:
+                    logger.exception("[node:%s] Could not refresh node", node.uuid)
+                    raise exc from None
+                # Ironic's cleaning error fields cannot establish maintenance
+                # ownership.
+                if current.maintenance:
+                    raise RuntimeError(
+                        f"[node:{node.uuid}] Runbook {runbook!r} failed and the "
+                        "node is in maintenance; an operator must clear "
+                        f"maintenance before re-enrolling: {exc}"
+                    ) from exc
+                if attempt == 2 or current.provision_state != "clean failed":
+                    raise
+                ironic_node.make_manageable(current)
+                logger.warning(
+                    "[node:%s] Retrying post-inspection runbook %s once",
+                    node.uuid,
+                    runbook,
+                )
 
 
 def agent_inspection(node: Node, virtual_media=False) -> None:
