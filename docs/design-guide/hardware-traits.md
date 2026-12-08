@@ -113,6 +113,7 @@ from oslo_log import log as logging
 
 LOG = logging.getLogger(__name__)
 
+
 class TraitDiscoveryHook(base.InspectionHook):
     """Hook to discover and add hardware traits to nodes."""
 
@@ -122,14 +123,14 @@ class TraitDiscoveryHook(base.InspectionHook):
 
         # Example: Detect NVMe storage
         if self._has_nvme_storage(inventory):
-            traits.add('CUSTOM_NVME')
+            traits.add("CUSTOM_NVME")
 
         # Example: Detect GPU
         if self._has_gpu(inventory):
-            traits.add('CUSTOM_GPU')
+            traits.add("CUSTOM_GPU")
             gpu_vendor = self._get_gpu_vendor(inventory)
-            if gpu_vendor == 'nvidia':
-                traits.add('CUSTOM_GPU_NVIDIA')
+            if gpu_vendor == "nvidia":
+                traits.add("CUSTOM_GPU_NVIDIA")
 
         # Add discovered traits to node
         if traits:
@@ -138,28 +139,28 @@ class TraitDiscoveryHook(base.InspectionHook):
 
     def _has_nvme_storage(self, inventory):
         """Check if node has NVMe storage."""
-        for disk in inventory.get('disks', []):
-            if 'nvme' in disk.get('name', '').lower():
+        for disk in inventory.get("disks", []):
+            if "nvme" in disk.get("name", "").lower():
                 return True
         return False
 
     def _has_gpu(self, inventory):
         """Check if node has GPU."""
-        for pci in inventory.get('pci_devices', []):
+        for pci in inventory.get("pci_devices", []):
             # PCI class 0x0300 is VGA compatible controller
-            if pci.get('class_id') == '0x0300':
+            if pci.get("class_id") == "0x0300":
                 return True
         return False
 
     def _get_gpu_vendor(self, inventory):
         """Determine GPU vendor."""
-        for pci in inventory.get('pci_devices', []):
-            if pci.get('class_id') == '0x0300':
-                vendor_id = pci.get('vendor_id')
-                if vendor_id == '0x10de':
-                    return 'nvidia'
-                elif vendor_id == '0x1002':
-                    return 'amd'
+        for pci in inventory.get("pci_devices", []):
+            if pci.get("class_id") == "0x0300":
+                vendor_id = pci.get("vendor_id")
+                if vendor_id == "0x10de":
+                    return "nvidia"
+                elif vendor_id == "0x1002":
+                    return "amd"
         return None
 ```
 

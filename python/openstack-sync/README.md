@@ -212,8 +212,12 @@ reading the binding context, and the exit code.
 
        def prune_resources(self, conn, request: PruneRequest) -> None:
            if self.config.prune:
-               prune_module.prune(conn, request.desired_specs,
-                                  authoritative_empty=request.authoritative_empty)
+               prune_module.prune(
+                   conn,
+                   request.desired_specs,
+                   authoritative_empty=request.authoritative_empty,
+               )
+
 
    def main() -> int:
        def run(contexts):

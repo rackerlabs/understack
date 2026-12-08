@@ -244,8 +244,7 @@ def rebuild_esp(src, dst, off, sz):
         label = _fat_label(src_esp, env)
         fat32 = _fat_is_fat32(src_esp)
         info(
-            f"  source ESP: label={label or '(none)'} "
-            f"fat={'32' if fat32 else '12/16'}"
+            f"  source ESP: label={label or '(none)'} fat={'32' if fat32 else '12/16'}"
         )
 
         # Format an identically-sized image with 4096-byte logical sectors.
