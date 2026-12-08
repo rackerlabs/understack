@@ -41,7 +41,7 @@ resources, to run the provided WorkflowTemplates.
 
 ### Argo CLI
 
-Argo Workflows has a CLI and the installation instructions can be found [here](https://github.com/argoproj/argo-workflows/releases/).
+Argo Workflows has a CLI; see the [Argo Workflows releases page](https://github.com/argoproj/argo-workflows/releases/) for installation instructions.
 
 Usage:
 
