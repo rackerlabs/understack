@@ -583,8 +583,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--execute",
         action="store_true",
         help=(
-            "Update affected ports. Implies "
-            "--derive-baremetal-port-physical-network."
+            "Update affected ports. Implies --derive-baremetal-port-physical-network."
         ),
     )
     parser.add_argument(

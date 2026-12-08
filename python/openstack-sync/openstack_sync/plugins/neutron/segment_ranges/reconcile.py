@@ -65,8 +65,7 @@ def _validate_spec(spec: dict[str, Any]) -> None:
 
     if minimum > maximum:
         raise ConfigError(
-            f"minimum {minimum} is greater than maximum {maximum}; "
-            "the range is empty"
+            f"minimum {minimum} is greater than maximum {maximum}; the range is empty"
         )
 
     if network_type in PHYSICAL_NETWORK_TYPES and not physical_network:

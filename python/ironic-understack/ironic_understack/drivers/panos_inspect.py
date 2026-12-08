@@ -174,8 +174,7 @@ def _enable_lldp_discovery(
 
     try:
         xpath = (
-            "/config/devices/entry[@name='localhost.localdomain']"
-            "/network/virtual-wire"
+            "/config/devices/entry[@name='localhost.localdomain']/network/virtual-wire"
         )
         client.config("delete", xpath, None)
         vwires_deleted = True
@@ -486,7 +485,7 @@ def _validate_firewall_readiness(task) -> None:
             )
 
     LOG.info(
-        "[node:%s] Firewall validation passed: %d ports discovered, " "categories=%s",
+        "[node:%s] Firewall validation passed: %d ports discovered, categories=%s",
         node.uuid,
         len(ports),
         sorted(categories - {None}),
@@ -840,8 +839,7 @@ def _validate_and_pair_ha(
 
         if peer_serial != mate_serial:
             reason = (
-                f"HA peer serial mismatch: got {peer_serial}, "
-                f"expected {mate_serial}"
+                f"HA peer serial mismatch: got {peer_serial}, expected {mate_serial}"
             )
             LOG.warning("[node:%s] %s", node.uuid, reason)
             node.last_error = reason

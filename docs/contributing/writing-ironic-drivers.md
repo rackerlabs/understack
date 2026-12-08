@@ -128,12 +128,10 @@ class FlavorInspectMixin:
         return upstream_state
 
 
-class UnderstackRedfishInspect(FlavorInspectMixin, RedfishInspect):
-    ...
+class UnderstackRedfishInspect(FlavorInspectMixin, RedfishInspect): ...
 
 
-class UnderstackDracRedfishInspect(FlavorInspectMixin, DracRedfishInspect):
-    ...
+class UnderstackDracRedfishInspect(FlavorInspectMixin, DracRedfishInspect): ...
 ```
 
 The steps to follow this pattern for a different interface (say, a custom

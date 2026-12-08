@@ -1,0 +1,10 @@
+# Ruff settings for Python outside python/ (scripts/, components/,
+# containers/, examples/), which have no config of their own. Projects under
+# python/ use their own pyproject.toml and are not affected by this file.
+#
+# This pins the lint rules to ruff's pre-0.17 defaults. Ruff 0.17 greatly
+# expanded its default rule set, and the code covered here has not been
+# brought up to it yet. Once it has, delete this file to pick up the new
+# defaults.
+[lint]
+select = ["E4", "E7", "E9", "F"]

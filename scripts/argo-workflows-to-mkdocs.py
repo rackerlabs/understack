@@ -593,7 +593,7 @@ def generate_mermaid(workflows, nodes, output_name, output_file, workflow_readme
                     links.append(f"{n.id} --> {t.id}")
                 else:
                     flow_lines.append(str(len(links)))
-                    links.append(f"{n.steps[counter-1].id} --> {t.id}")
+                    links.append(f"{n.steps[counter - 1].id} --> {t.id}")
                 counter += 1
 
             for t in n.steps:

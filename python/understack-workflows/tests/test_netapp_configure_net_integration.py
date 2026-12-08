@@ -497,9 +497,9 @@ class TestIntegrationTests:
                 result = main()
 
             # Verify successful execution
-            assert (
-                result == 0
-            ), f"Test case '{test_case['name']}' failed with exit code {result}"
+            assert result == 0, (
+                f"Test case '{test_case['name']}' failed with exit code {result}"
+            )
 
             # Verify Nautobot client was created with expected parameters
             # Note: logger is created at module import time, so we just verify

@@ -318,9 +318,9 @@ def test_framework_import_boundary_keeps_facade_at_edges():
     }
 
     for module_name in framework_modules:
-        assert (
-            _framework_imports(HOOKS_DIR / "framework" / module_name) == []
-        ), module_name
+        assert _framework_imports(HOOKS_DIR / "framework" / module_name) == [], (
+            module_name
+        )
     for module_name in hook_entrypoints:
         assert _framework_imports(HOOKS_DIR / module_name), module_name
 
@@ -656,9 +656,9 @@ def test_deleted_event_reconciles_nothing_but_prunes():
 
 def _event(watch_event: str, obj: dict, snapshot: list[dict] | None = None) -> dict:
     """Build one Event context with its associated snapshot."""
-    assert not (
-        watch_event == "Deleted" and snapshot is None
-    ), "a Deleted event needs its snapshot spelled out"
+    assert not (watch_event == "Deleted" and snapshot is None), (
+        "a Deleted event needs its snapshot spelled out"
+    )
     return {
         "binding": BINDING,
         "type": "Event",
@@ -864,9 +864,9 @@ def test_hook_inputs_golden_scenarios(
     assert [r.spec["name"] for r in inputs.desired_resources_for_prune] == (
         expected_desired
     ), scenario
-    assert [
-        r.spec["name"] for r in inputs.deleted_resources
-    ] == expected_deleted, scenario
+    assert [r.spec["name"] for r in inputs.deleted_resources] == expected_deleted, (
+        scenario
+    )
     assert inputs.prune_credentials == expected_prune_credentials, scenario
     assert inputs.unreadable_resources == expected_unreadable, scenario
 

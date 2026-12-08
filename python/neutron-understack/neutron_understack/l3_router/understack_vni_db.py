@@ -15,9 +15,7 @@ class UnderstackVNIInvalidRange(n_exc.NeutronException):
 
 
 class UnderstackVNINotInRange(n_exc.BadRequest):
-    message = (
-        "VNI %(vni)s is outside the configured Understack VNI ranges " "%(ranges)s."
-    )
+    message = "VNI %(vni)s is outside the configured Understack VNI ranges %(ranges)s."
 
 
 class UnderstackVNIInUse(n_exc.Conflict):
