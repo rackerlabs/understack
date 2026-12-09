@@ -10,8 +10,9 @@ class InspectHookNodeName(base.InspectionHook):
     """Name a node after the hostname the device reports about itself.
 
     For the cisco_nxos driver the node is renamed to the inventory's
-    ``chassis.hostname`` (``show version`` host_name, e.g. ``f20-2-1.iad3``),
-    so a switch found by its node can be named after its hostname.
+    ``chassis.hostname`` (``show version`` host_name, e.g. ``f20-2-1.iad3``).
+    The lldp-switch-name hook relies on this: it names the switch a server
+    is connected to after the switch's node.
 
     Nodes of other drivers are left alone, since a server's name follows
     its manufacturer and serial number instead (see node-name-check).

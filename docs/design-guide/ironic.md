@@ -74,7 +74,11 @@ configuration. The no-op interfaces remain available as fallbacks.
   inventory's interfaces. `inspection_hooks` is a comma-separated list like
   `[redfish] inspection_hooks`. It is empty by default because the standard
   hooks expect a server's inventory. UnderStack's Ironic values set it to
-  `node_name`, which renames the node to `chassis.hostname`. Everything is read in one NX-API request.
+  `node_name`, which renames the node to `chassis.hostname`. With that,
+  and an inspection rule copying `chassis.mac_address` to
+  `properties['chassis_mac']`, the `lldp-switch-name` redfish hook can
+  name the switch on a server's ports from its BMC's LLDP data alone (see
+  the [inspection guide](../operator-guide/openstack-ironic-inspection-guide.md#lldp-switch-name-hook)). Everything is read in one NX-API request.
   Only `show version` and `show interface` are required; a switch that can't
   report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so
@@ -94,6 +98,8 @@ configuration. The no-op interfaces remain available as fallbacks.
       matched whichever chassis ID the switch sends: by default NX-OS sends
       each interface's own MAC, and with `lldp chassis-id switch` it sends
       `chassis.mac_address`. The LLDP port ID is the interface name either way.
+      `lldp-switch-name` only matches `chassis.mac_address` (through
+      `chassis_mac`), so it needs `lldp chassis-id switch`.
     - `system_vendor`: `manufacturer`, `product_name` and `serial_number`
       from `show version`, shaped like redfish inspection's. The model drops
       the leading `cisco`, `Chassis` and anything after it, and the family
@@ -146,7 +152,7 @@ Used by the `redfish` and `idrac-redfish` inspect interfaces. These run when
 inspecting a server through its BMC, without booting it.
 
 ```text
-validate-interfaces,ports,port-bios-name,architecture,pci-devices,accelerators,resource-class,chassis_model,pci-device-capabilities
+validate-interfaces,ports,port-bios-name,lldp-switch-name,architecture,pci-devices,accelerators,resource-class,chassis_model,pci-device-capabilities
 ```
 
 | Order | Hook | Source | Why it's enabled |
@@ -154,17 +160,26 @@ validate-interfaces,ports,port-bios-name,architecture,pci-devices,accelerators,r
 | 1 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data from the inventory. `ports` depends on it. |
 | 2 | `ports` | Ironic | Creates a baremetal port for every interface (`[inspector] add_ports = all`) and deletes ports whose MAC is no longer in the inventory (`keep_ports = present`). Redfish inspection is where server ports come from. |
 | 3 | `port-bios-name` | UnderStack | Names each port `<node>:<bios name>` and sets `extra.bios_name`. It clears the PXE flag `ports` sets on new ports. If no port is left PXE-enabled, it gives one port an `enrol` placeholder so the node can boot the agent. It depends on `ports`. |
-| 4 | `architecture` | Ironic | Sets `properties.cpu_arch`. |
-| 5 | `pci-devices` | Ironic | Counts PCI devices into capabilities, but only for `[inspector] pci_device_alias` entries. UnderStack sets none, so it does nothing by default; `pci-device-capabilities` does this job. |
-| 6 | `accelerators` | Ironic | Sets `properties.accelerators` from the PCI devices Ironic's known-accelerators list matches. |
-| 7 | `resource-class` | UnderStack | Matches the hardware against the [device types](device-types.md) and sets the node's resource class, clearing it if nothing matches. Inspection fails if the inventory lacks memory, disks or CPU. |
-| 8 | `chassis_model` | UnderStack | Sets the `CUSTOM_CHASSIS_<MANUFACTURER>_<MODEL>` trait. |
-| 9 | `pci-device-capabilities` | UnderStack | Sets a `pci_device_<name>` capability for each `[ironic_understack] pci_device_capabilities` device present. Empty by default; sites list their GPUs and other cards. |
+| 4 | `lldp-switch-name` | UnderStack | Sets each port's `local_link_connection`, including the switch name. The BMC's LLDP data gives only the switch's chassis ID, so the hook looks that up against the `cisco_nxos` switch nodes' `chassis_mac`. It depends on `ports`. |
+| 5 | `architecture` | Ironic | Sets `properties.cpu_arch`. |
+| 6 | `pci-devices` | Ironic | Counts PCI devices into capabilities, but only for `[inspector] pci_device_alias` entries. UnderStack sets none, so it does nothing by default; `pci-device-capabilities` does this job. |
+| 7 | `accelerators` | Ironic | Sets `properties.accelerators` from the PCI devices Ironic's known-accelerators list matches. |
+| 8 | `resource-class` | UnderStack | Matches the hardware against the [device types](device-types.md) and sets the node's resource class, clearing it if nothing matches. Inspection fails if the inventory lacks memory, disks or CPU. |
+| 9 | `chassis_model` | UnderStack | Sets the `CUSTOM_CHASSIS_<MANUFACTURER>_<MODEL>` trait. |
+| 10 | `pci-device-capabilities` | UnderStack | Sets a `pci_device_<name>` capability for each `[ironic_understack] pci_device_capabilities` device present. Empty by default; sites list their GPUs and other cards. |
 
 Why this order:
 
 - `validate-interfaces`, `ports` and `port-bios-name` must come in that order:
   each depends on the one before it.
+- `lldp-switch-name` needs `ports` before it, and comes after `port-bios-name`
+  on purpose. On a newly enrolled node, the port `port-bios-name` picks for
+  enrol keeps `pxe_enabled` and `physical_network: enrol` but gets its real
+  `local_link_connection` instead of the placeholder. Undersync treats `enrol`
+  as a no-op, and neutron-understack binds by physical network rather than by
+  `switch_info`, so this configures nothing on the switch. It does let the
+  Nautobot sync cable that port. Before `port-bios-name`, the placeholder would
+  overwrite that port's real connection until the next inspection.
 - The hooks from `architecture` on don't depend on each other or on the
   ports, so their order among themselves doesn't matter. They follow the port
   hooks so that the ports are created and named even when a later hook fails
@@ -175,8 +190,9 @@ Why this order:
 
 Used by the `agent` inspect interface. These run when the server boots the
 Ironic Python Agent (IPA). Agent inspection runs after redfish inspection
-mainly to collect LLDP (`extra_kernel_params: ipa-collect-lldp=1`), which
-gives the switch names redfish doesn't.
+mainly to collect LLDP (`extra_kernel_params: ipa-collect-lldp=1`). Its
+`update-baremetal-port` sets the physical network, PXE port and switch traits
+that redfish inspection doesn't.
 
 ```text
 ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp,update-baremetal-port,chassis_model
@@ -212,7 +228,11 @@ node_name
 
 | Order | Hook | Source | Why it's enabled |
 |-------|------|--------|------------------|
-| 1 | `node_name` | UnderStack | Renames the node to the switch's `chassis.hostname`, so a switch found by its node can be named after its hostname. |
+| 1 | `node_name` | UnderStack | Renames the node to the switch's `chassis.hostname`. `lldp-switch-name` names a server port's switch after the switch node. |
+
+`lldp-switch-name` also needs each switch's chassis MAC in
+`properties['chassis_mac']`. No hook records it; a site sets it with an
+inspection rule (see the [inspection guide](../operator-guide/openstack-ironic-inspection-guide.md#lldp-switch-name-hook)).
 
 ### Not enabled by default
 

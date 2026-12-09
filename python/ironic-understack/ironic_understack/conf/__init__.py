@@ -37,8 +37,9 @@ def setup_conf():
             help="Domain suffix appended to a switch name, when it does not "
             "already end in it, before it is stored as a baremetal port's "
             "local_link_connection switch_info, e.g. '.example.net'. Applies "
-            "to the system name a switch sends in LLDP. Empty (the default) "
-            "stores names as found, lower-cased.",
+            "to the system name a switch sends in LLDP and to the switch node "
+            "name the lldp-switch-name inspection hook looks up. Empty (the "
+            "default) stores names as found, lower-cased.",
         ),
         cfg.DictOpt(
             "pci_device_capabilities",

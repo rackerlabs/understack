@@ -29,6 +29,7 @@ node-name-check = "ironic_understack.hooks.inspect_hook_node_name_check:InspectH
 chassis_model = "ironic_understack.hooks.inspect_hook_chassis_model:InspectHookChassisModel"
 pci-device-capabilities = "ironic_understack.hooks.inspect_hook_pci_device_capabilities:PciDeviceCapabilitiesHook"
 node_name = "ironic_understack.hooks.inspect_hook_node_name:InspectHookNodeName"
+lldp-switch-name = "ironic_understack.hooks.inspect_hook_lldp_switch_name:InspectHookLldpSwitchName"
 
 [project.entry-points."ironic.hardware.types"]
 cisco_nxos = "ironic_understack.drivers.cisco_nxos_hardware:CiscoNxosHardware"
