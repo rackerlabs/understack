@@ -96,5 +96,8 @@
   },
   "devbox": {
     "enabled": false
+  },
+  "pre-commit": {
+    "enabled": true
   }
 }
