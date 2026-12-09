@@ -88,6 +88,20 @@ dependencies:
 
 
 pod:
+  # mount the custom image property schema (see extraObjects below)
+  mounts:
+    glance_api:
+      glance_api:
+        volumeMounts:
+          - name: glance-schema-image
+            mountPath: /etc/glance/schema-image.json
+            subPath: schema-image.json
+            readOnly: true
+        volumes:
+          - name: glance-schema-image
+            configMap:
+              name: glance-schema-image
+              defaultMode: 0444
   etcSources:
     glance_api:
       - secret:
@@ -151,6 +165,38 @@ conf:
       # Kubernetes environment.
       processes: 2
 
+# Custom image property schema. Images must be created with these properties.
+# The extended format ("properties" and "required") needs Glance 2026.1 or newer.
+# Glance reads this file at startup, so changes need a glance-api restart.
+extraObjects:
+  glance_schema_image:
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: glance-schema-image
+    data:
+      schema-image.json: |
+        {
+          "properties": {
+            "os_distro": {
+              "type": "string",
+              "description": "Operating system distribution"
+            },
+            "os_version": {
+              "type": "string",
+              "description": "Operating system version"
+            },
+            "os_type": {
+              "type": "string",
+              "description": "Operating system type, e.g. linux or windows"
+            },
+            "os_name": {
+              "type": "string",
+              "description": "Operating system name"
+            }
+          },
+          "required": ["os_distro", "os_version", "os_type", "os_name"]
+        }
 # The chart declares the Database, User, Grant and Connection resources instead
 # of the db-init job. The password is read from the glance-db-password secret
 # in the deploy repo rather than rendered from Helm values.
