@@ -36,6 +36,6 @@ jobs:
           ref: ${{steps.git-intel.outputs.result.branch}}
           fetch-depth: ${{steps.git-intel.outputs.result.depth}}
       - name: Secret Scanning
-        uses: trufflesecurity/trufflehog@23255461ddf3958c4d949d89925b03eaf263d838 # main
+        uses: trufflesecurity/trufflehog@cf9a229e104b8fed98373b3872ddca0b7b7cfb29 # main
         with:
           extra_args: --results=verified,unknown
