@@ -11,6 +11,7 @@ import ironic_understack.utils.vlan_group_name_convention
 from ironic_understack.conf import CONF
 from ironic_understack.utils.inspected_port import InspectedPort
 from ironic_understack.utils.ironic_wrapper import ironic_ports_for_node
+from ironic_understack.utils.switch_name import normalise_switch_name
 
 LOG = logging.getLogger(__name__)
 
@@ -96,19 +97,12 @@ def _parse_plugin_data(plugin_data: dict) -> list[InspectedPort]:
         InspectedPort(
             mac_address=mac[name],
             name=name,
-            switch_system_name=_normalise_switch_name(lldp["switch_system_name"]),
+            switch_system_name=normalise_switch_name(lldp["switch_system_name"]),
             switch_chassis_id=str(lldp["switch_chassis_id"]).lower(),
             switch_port_id=str(lldp["switch_port_id"]),
         )
         for name, lldp in parsed_lldp.items()
     ]
-
-
-def _normalise_switch_name(name: str) -> str:
-    suffix = ".rackspace.net"
-    name = str(name).lower()
-    name = name if name.endswith(suffix) else name + suffix
-    return name
 
 
 def _update_port_attrs(task, ports_by_mac, vlan_groups, pxe_switch_names, node_uuid):

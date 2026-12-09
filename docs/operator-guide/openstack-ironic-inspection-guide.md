@@ -321,6 +321,7 @@ Inspection hooks are configured in the Ironic configuration. Key settings in `ir
 | `device_types_dir` | `/var/lib/understack/device-types` | Directory containing device type YAML definitions |
 | `switch_name_vlan_group_mapping` | See VLAN table above | Maps switch suffixes to VLAN group names |
 | `pci_device_capabilities` | `{}` | Maps PCI device IDs (`vendor:product`) to capability names for `pci-device-capabilities` |
+| `switch_name_suffix` | `""` | Domain suffix (e.g. `.example.net`) appended to a switch name, when it doesn't already end in it, before it's stored as a port's `switch_info` by `update-baremetal-port`. Empty stores names as found, lower-cased |
 
 ---
 
