@@ -28,6 +28,7 @@ port-bios-name = "ironic_understack.hooks.port_bios_name_hook:PortBiosNameHook"
 node-name-check = "ironic_understack.hooks.inspect_hook_node_name_check:InspectHookNodeNameCheck"
 chassis_model = "ironic_understack.hooks.inspect_hook_chassis_model:InspectHookChassisModel"
 pci-device-capabilities = "ironic_understack.hooks.inspect_hook_pci_device_capabilities:PciDeviceCapabilitiesHook"
+node_name = "ironic_understack.hooks.inspect_hook_node_name:InspectHookNodeName"
 
 [project.entry-points."ironic.hardware.types"]
 cisco_nxos = "ironic_understack.drivers.cisco_nxos_hardware:CiscoNxosHardware"

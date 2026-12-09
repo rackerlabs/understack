@@ -72,8 +72,9 @@ configuration. The no-op interfaces remain available as fallbacks.
   `extra.serial`). It doesn't write anything to the node itself and doesn't
   create baremetal ports; that is left to an inspection hook working from the
   inventory's interfaces. `inspection_hooks` is a comma-separated list like
-  `[redfish] inspection_hooks`, but empty by default, since the standard
-  hooks expect a server's inventory. Everything is read in one NX-API request.
+  `[redfish] inspection_hooks`. It is empty by default because the standard
+  hooks expect a server's inventory. UnderStack's Ironic values set it to
+  `node_name`, which renames the node to `chassis.hostname`. Everything is read in one NX-API request.
   Only `show version` and `show interface` are required; a switch that can't
   report the rest is logged, not failed.
 - **inspection data** is stored like any other inspect interface's, so
@@ -201,8 +202,17 @@ Why this order:
 
 ### Cisco NX-OS (`[cisco_nxos] inspection_hooks`)
 
-Used by the [`cisco_nxos`](#cisco_nxos) inspect interface. Empty: the standard
-hooks expect a server's inventory.
+Used by the [`cisco_nxos`](#cisco_nxos) inspect interface. The option is empty
+by default, since the standard hooks expect a server's inventory; UnderStack
+sets:
+
+```text
+node_name
+```
+
+| Order | Hook | Source | Why it's enabled |
+|-------|------|--------|------------------|
+| 1 | `node_name` | UnderStack | Renames the node to the switch's `chassis.hostname`, so a switch found by its node can be named after its hostname. |
 
 ### Not enabled by default
 

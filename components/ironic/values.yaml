@@ -160,6 +160,8 @@ conf:
     # enable sensors and metrics for redfish metrics - https://docs.openstack.org/ironic/latest/admin/drivers/redfish/metrics.html
       post_boot_retry_attempts: 6
       post_boot_retry_delay: 30
+    cisco_nxos:
+      inspection_hooks: "node_name"
     sensor_data:
       send_sensor_data: true
       enable_for_undeployed_nodes: true

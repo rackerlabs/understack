@@ -276,6 +276,15 @@ It isn't enabled in any of the default hook lists.
 
 **Use case**: This hook detects hardware replacements. If a server's motherboard is replaced (changing the serial number), the hook will fail inspection, alerting operators that the node identity has changed and requires review.
 
+### Node Name Hook
+
+The `node_name` hook names a node after the hostname the device reports. For
+the `cisco_nxos` driver, the node is renamed to the inventory's
+`chassis.hostname` (for example `f20-2-1.iad3`); for every other driver it does
+nothing, since servers are named from their manufacturer and serial (see
+`node-name-check`). If the hostname is missing, isn't a valid node name, or
+another node already has it, the hook logs this and the node keeps its name.
+
 ### Hook Execution Order
 
 Hooks run in the order their list gives, one list per inspect interface. See
