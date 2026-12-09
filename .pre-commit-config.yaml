@@ -91,7 +91,7 @@ repos:
         args: ["--directory", "python/understack-workflows"]
         files: '^python/understack-workflows/(uv\.lock|pyproject\.toml)$'
   - repo: https://github.com/renovatebot/pre-commit-hooks
-    rev: 40.8.1
+    rev: 45.24.7
     hooks:
       - id: renovate-config-validator
         # the hook's default pattern only matches renovate.json/.renovaterc, so
