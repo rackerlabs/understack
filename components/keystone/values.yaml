@@ -193,7 +193,11 @@ conf:
       connection: null
     auth:
       methods: password,token,openid,mapped,application_credential
+    # OpenID Connect
     openid:
+      remote_id_attribute: HTTP_OIDC_ISS
+    # OAuth 2.0
+    mapped:
       remote_id_attribute: HTTP_OIDC_ISS
     federation:
       trusted_dashboard:
