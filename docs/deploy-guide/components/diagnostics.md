@@ -56,7 +56,7 @@ Set these up for each site:
 2. **Upload route.** In `$CLUSTER_NAME/envoy-configs/`, add an HTTPRoute on
    the diagnostics HTTPS listener that sends `PUT /diagnostics/` to Service
    `diagnostics` port `8080`. TLS terminates at Envoy. Allow long requests
-   (15 minutes).
+   (15 minutes). Add the upload SecurityPolicy below before exposing this route.
 
     ```yaml
     apiVersion: gateway.networking.k8s.io/v1
@@ -105,6 +105,84 @@ Set these up for each site:
 Optional: `$CLUSTER_NAME/understack-diagnostics/values.yaml` with
 `storageClassName` (default `openebs-lvm`) and `storageSize` (default `40Gi`).
 
+### Restrict uploads to BMC networks
+
+Uploads have no credentials. Do not expose the upload route to untrusted
+networks without a SecurityPolicy. The pod NetworkPolicy only restricts traffic
+to the gateway namespace; it cannot distinguish clients behind that gateway.
+
+Keep `securitypolicy-diagnostics-upload.yaml` beside the upload HTTPRoute in
+`$CLUSTER_NAME/envoy-configs/`, and include both files in its
+`kustomization.yaml`. Replace the example CIDRs with the site's BMC/OOB source
+networks from IPAM before deploying:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: diagnostics-upload
+  namespace: understack-diagnostics
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: diagnostics-upload
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allow-bmc-networks
+        action: Allow
+        principal:
+          clientCIDRs:
+            - 192.0.2.0/24 # Example only: replace with BMC/OOB CIDRs.
+```
+
+This policy targets only the upload route. Keep the basic-auth download route
+available to NodeDash, which may run outside the BMC networks.
+
+#### Preserve the client IP
+
+Check the Envoy access log's `downstream_remote_address` for an actual iDRAC
+upload. It must show the BMC source address used by the allowlist. Check the
+generated gateway Service's `spec.externalTrafficPolicy` and the site's Cilium
+load-balancing mode; do not assume that a private VIP preserves source IPs.
+
+For a direct connection through a compatible load balancer, use
+`gateways.external.externalTrafficPolicy: Local` in the site's
+`envoy-configs/values.yaml` when required to avoid cross-node masquerading.
+Verify that this works with the site's Cilium announcement mode and gateway
+placement before changing the shared gateway Service.
+Cilium [L2 announcements](https://docs.cilium.io/en/stable/network/l2-announcements/#limitations)
+are incompatible with `externalTrafficPolicy: Local`; do not switch an L2
+deployment to `Local` without resolving the load-balancing design first.
+
+If an intermediate HTTP proxy supplies the client IP, configure a
+`ClientTrafficPolicy` only for the trusted proxy path. Follow Envoy Gateway's
+[original source IP guidance](https://gateway.envoyproxy.io/docs/tasks/security/restrict-ip-access/#original-source-ip).
+Do not trust arbitrary client-supplied `X-Forwarded-For` headers or allow node
+and pod networks to compensate for a lost BMC source address.
+
+#### Verify enforcement
+
+1. Check `kubectl -n understack-diagnostics get securitypolicy diagnostics-upload -o yaml`.
+   Confirm that the policy is accepted for `diagnostics-upload`; also confirm
+   that the HTTPRoute is accepted and its references resolve.
+2. Start a SupportAssist collection on an iDRAC in an allowed CIDR. Verify
+   that its HTTPS PUT succeeds, the gateway logs the expected BMC source
+   address, and NodeDash can list and download the new archive.
+3. From a client outside the allowed CIDRs, send a PUT to a dedicated test path:
+
+    ```sh
+    curl --fail-with-body --request PUT --data-binary 'deny-test' \
+      'https://diagnostics.<site>.undercloud.rackspace.net/diagnostics/supportassist/policy-test/deny-test.txt'
+    ```
+
+    Expect HTTP 403 from Envoy and no file written to the diagnostics volume.
+    Repeat with an `X-Forwarded-For` header containing an allowed BMC address;
+    it must still be denied. A timeout or TLS failure does not prove enforcement.
+4. Verify that NodeDash downloads still work with the reader credentials and
+   that unauthenticated reads remain denied.
+
 ### HTTPS trust
 
 Uploads use
@@ -120,10 +198,10 @@ to provision and verify trust on each target iDRAC.
 
 ## Behavior
 
-- **Uploads** need no credentials. A NetworkPolicy lets only the
-  `envoy-gateway` namespace reach the pods, so anything that can reach the
-  upload route can upload or overwrite a file of any kind. HTTPS encrypts
-  uploads; it does not authenticate the uploader. Only `PUT` under
+- **Uploads** need no credentials. The deployment's SecurityPolicy restricts
+  the upload route to BMC/OOB source networks. Any client in those networks
+  can upload or overwrite a file of any kind. HTTPS encrypts uploads; it does
+  not authenticate an individual BMC. Only `PUT` under
   `/diagnostics/` is accepted. It
   needs a `Content-Length`, rejects query strings and allows up to 2 GiB.
 - **Reads** need the reader password and allow only GET and HEAD. One

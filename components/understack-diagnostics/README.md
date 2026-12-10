@@ -19,3 +19,6 @@ the [SupportAssist HTTPS trust procedure](../../docs/operator-guide/supportassis
 
 Setup steps, routes and operations are in
 [docs/deploy-guide/components/diagnostics.md](../../docs/deploy-guide/components/diagnostics.md).
+Each deployment must attach a SecurityPolicy to its upload HTTPRoute that allows
+only its BMC/OOB source networks. The pod NetworkPolicy alone does not restrict
+which clients can upload through the gateway.
