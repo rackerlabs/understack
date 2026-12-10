@@ -23,8 +23,7 @@ kubernetes = "ironic.console.container.kubernetes:KubernetesConsoleContainer"
 
 [project.entry-points."ironic.inspection.hooks"]
 resource-class = "ironic_understack.hooks.resource_class:ResourceClassHook"
-update-baremetal-port = "ironic_understack.hooks.inspect_hook_update_baremetal_ports:InspectHookUpdateBaremetalPorts"
-port-bios-name = "ironic_understack.hooks.port_bios_name_hook:PortBiosNameHook"
+understack-ports = "ironic_understack.hooks.understack_ports:UnderstackPortsHook"
 node-name-check = "ironic_understack.hooks.inspect_hook_node_name_check:InspectHookNodeNameCheck"
 chassis_model = "ironic_understack.hooks.inspect_hook_chassis_model:InspectHookChassisModel"
 pci-device-capabilities = "ironic_understack.hooks.inspect_hook_pci_device_capabilities:PciDeviceCapabilitiesHook"

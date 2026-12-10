@@ -37,18 +37,15 @@ graph TD
     F --> G[Post-Inspection Hooks]
 
     G --> H[resource-class hook]
-    G --> I[port-bios-name hook]
-    G --> J[update-baremetal-port hook]
+    G --> I[understack-ports hook]
     G --> K[chassis_model hook]
 
     H --> M[Set resource_class]
-    I --> N[Set port names & PXE flags]
-    J --> O[Populate switch connections]
+    I --> N[Set port names, switch connections & PXE flags]
     K --> P[Add chassis trait]
 
     M --> R[Node Ready]
     N --> R
-    O --> R
     P --> R
 ```
 
@@ -83,7 +80,7 @@ default list, its order and why each hook is enabled):
 |------|-------------|
 | `validate-interfaces` | Validates discovered network interfaces |
 | `ports` | Creates Ironic port objects from Redfish ethernet interfaces |
-| `port-bios-name` | Sets port name and `extra.bios_name` from Redfish interface identity (e.g., "NIC.Integrated.1-1") |
+| `understack-ports` | Sets port names and `extra.bios_name`, and switch connections, `physical_network` and PXE from the LLDP data the BMC reports. See [UnderStack Ports Hook](#understack-ports-hook) |
 | `architecture` | Detects CPU architecture (x86_64, aarch64) |
 | `pci-devices` | Counts `[inspector] pci_device_alias` PCI devices into capabilities (none configured by default) |
 | `accelerators` | Sets `properties.accelerators` from known accelerator PCI devices |
@@ -119,8 +116,13 @@ default list and order):
 | `architecture` | Detects CPU architecture |
 | `pci-devices` | Counts `[inspector] pci_device_alias` PCI devices into capabilities (none configured by default) |
 | `parse-lldp` | Parses LLDP TLVs to extract switch connection info (switch name, port, chassis ID) |
-| `update-baremetal-port` | Updates port `local_link_connection`, `physical_network`, `category` and `pxe_enabled` from LLDP data |
 | `chassis_model` | Adds the `CUSTOM_CHASSIS_` trait for the chassis model |
+
+Agent inspection no longer updates ports: the `understack-ports` hook does
+that after Redfish inspection. Agent and Redfish inspection store their data
+in the same place on the node, and each overwrites the other, so the
+inventory and plugin data seen after an agent inspection have the agent's
+(different) structure.
 
 ---
 
@@ -157,61 +159,83 @@ The `resource-class` hook is responsible for matching discovered hardware agains
 
 **Integration**: This hook connects hardware inspection to the [device type](../design-guide/device-types.md) system. The assigned `resource_class` is then used by [flavor definitions](../design-guide/flavors.md) to create Nova flavors for workload scheduling.
 
-### Port BIOS Name Hook
+### UnderStack Ports Hook
 
-The `port-bios-name` hook sets port naming and PXE boot configuration based on Redfish-discovered interface data.
+The `understack-ports` hook sets up a server's baremetal ports from Redfish
+inspection data, with no need for agent inspection. It replaces the former
+`port-bios-name` and `update-baremetal-port` hooks, and runs after the
+`validate-interfaces` and `ports` hooks.
+
+**Prerequisites:**
+
+* **Dell servers only, inspected with `idrac-redfish`** (or
+  `idrac-redfish-understack`). iDRAC reports LLDP neighbours under the same
+  names as the inventory's interfaces. Generic `redfish` inspection keys them
+  by network adapter port instead, which can't be matched reliably, so for
+  any other inspect interface the hook logs a warning and ignores the LLDP
+  data: ports are named, but their switch connections are left unchanged.
+* **The leaf switches must send a switch-wide LLDP chassis ID**, configured
+  on NX-OS with `lldp chassis-id switch`. With the NX-OS default, each
+  interface sends its own MAC as the chassis ID, which matches no switch, and
+  the hook cannot record the server's connections.
+* Each switch must be enrolled as a `cisco_nxos` baremetal node and
+  inspected, so that an inspection rule copies its chassis MAC from the
+  inventory to `extra.chassis_mac_address`. The BMC reports only the
+  switch's chassis MAC and port, not its name; the hook finds the switch's
+  name from this node.
 
 **What it does:**
 
-1. Sets `extra.bios_name` on each port from Redfish interface data (the
-   interface name, e.g. `NIC.Integrated.1-1`), removing it from ports whose
-   MAC isn't in the inventory
-2. Sets the port `name` as `{node_name}:{bios_name}`
-3. Clears `pxe_enabled` on ports with no `physical_network`. The `ports` hook
-   sets it on every port it creates, and a port UnderStack meant to PXE boot
-   always has a `physical_network`.
-4. If no port is left PXE-enabled (a newly enrolled node), picks one port and
-   sets `pxe_enabled=True`, `physical_network=enrol` and a placeholder
-   `local_link_connection` (`switch_info: "None"`), so Neutron can bind the
-   provisioning port and the node can boot the agent
+1. Sets `extra.bios_name` on each port from the Redfish interface name (e.g.
+   `NIC.Integrated.1-1-1`), removing it from ports whose MAC isn't in the
+   inventory, and sets the port `name` as `{node_name}:{bios_name}`
 
-### Update Baremetal Port Hook
+2. Reads the LLDP neighbour of each interface that the BMC reports
+   (`plugin_data.parsed_lldp`), ignoring entries that are not node interfaces
+   such as the BMC's own port (`iDRAC.Embedded.1`), and finds each switch by
+   its chassis MAC
 
-The `update-baremetal-port` hook populates port attributes from LLDP data discovered during agent inspection, enabling accurate network topology mapping.
-
-**What it does:**
-
-1. Parses LLDP data from each inspected interface to extract:
-   * Switch system name (hostname)
-   * Switch port ID
-   * Switch chassis ID
-
-2. Sets `local_link_connection` on each Ironic port:
+3. Sets `local_link_connection` on each connected port:
 
    ```json
    {
      "port_id": "<switch-port>",
-     "switch_id": "<switch-chassis-id>",
+     "switch_id": "<switch-chassis-mac>",
      "switch_info": "<switch-hostname>"
    }
    ```
 
-3. Determines `physical_network` based on switch naming conventions and VLAN
-   group mapping. Only `-network` and `-storage` VLAN groups are kept; any
-   other (such as `-storage-appliance`) leaves `physical_network` unset.
+4. Determines `physical_network` based on switch naming conventions and VLAN
+   group mapping, and validates the topology (inspection fails if, for
+   example, the node is not connected to both network switches). Only
+   `-network` and `-storage` VLAN groups are kept; any other (such as
+   `-storage-appliance`) leaves `physical_network` unset.
 
-4. Sets port `category` for specialized networks (e.g., "storage" for storage network connections)
+5. Sets port `category` for specialized networks (e.g., "storage" for storage
+   network connections)
 
-5. Sets `pxe_enabled` only on the port connected to the first switch
+6. Sets `pxe_enabled` only on the port connected to the first switch
    (naturally sorted by name) of each `-network` VLAN group
 
-6. Adds node traits based on VLAN group connections (e.g., `CUSTOM_STORAGE_SWITCH` when connected to storage switches)
+7. Adds node traits based on VLAN group connections (e.g.,
+   `CUSTOM_STORAGE_SWITCH` when connected to storage switches)
 
-If any parsed LLDP data exists, ports missing from it have
-`local_link_connection`, `physical_network`, `category` and `pxe_enabled`
-cleared. If no parsed LLDP data exists for the node, the hook returns without
-changing any ports or traits, preserving existing connections and any `enrol`
-placeholder.
+If LLDP shows any interface connected to a switch the hook can't find (no
+`cisco_nxos` node has that `extra.chassis_mac_address`), inspection fails
+and the node goes to `inspect failed`, without the hook changing any port.
+The node's `last_error` names each such interface with the chassis MAC and
+switch port it saw, so enrol and inspect that switch, or check that it sends
+`lldp chassis-id switch`, then inspect the node again. LLDP entries that
+aren't node interfaces, such as the BMC's own port (`iDRAC.Embedded.1`), are
+ignored.
+
+Otherwise, ports with no LLDP neighbour have `local_link_connection`,
+`physical_network`, `category` and `pxe_enabled` cleared. If there is no
+LLDP data for the node's interfaces at all, the hook leaves the ports'
+existing switch connections and the node's traits unchanged. It only clears `pxe_enabled` on ports with no `physical_network`:
+the `ports` hook sets it on every port it creates, and a port UnderStack
+meant to PXE boot always has a `physical_network`. No placeholder (`enrol`)
+connection is created.
 
 #### VLAN Group Configuration
 
@@ -320,6 +344,7 @@ Inspection hooks are configured in the Ironic configuration. Key settings in `ir
 |---------|---------|-------------|
 | `device_types_dir` | `/var/lib/understack/device-types` | Directory containing device type YAML definitions |
 | `switch_name_vlan_group_mapping` | See VLAN table above | Maps switch suffixes to VLAN group names |
+| `switch_name_suffix` | `""` (UnderStack sets `.rackspace.net`) | Domain appended to switch names, unless already present, in ports' `local_link_connection.switch_info` |
 | `pci_device_capabilities` | `{}` | Maps PCI device IDs (`vendor:product`) to capability names for `pci-device-capabilities` |
 
 ---

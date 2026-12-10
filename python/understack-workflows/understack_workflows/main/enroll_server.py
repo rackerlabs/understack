@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
@@ -26,6 +27,16 @@ from understack_workflows.raid import configure_raid
 logger = logging.getLogger(__name__)
 
 MAX_PXE_INTERFACES = 8
+
+# How long after power-on to keep re-inspecting until the BMC reports LLDP
+# neighbours. A powered-off server has no link; ~5 minutes has been seen.
+LLDP_TIMEOUT_SECS = 15 * 60
+# Pause between inspections while waiting for LLDP.
+LLDP_RETRY_DELAY_SECS = 30
+# Ports come up within ~30s of each other, so an inspection can catch only some
+# of them and fail the understack-ports topology check. Retry that only this
+# many times: a real cabling fault looks the same and won't fix itself.
+TOPOLOGY_ERROR_RETRIES = 1
 
 ENROLLABLE_STATES = {"clean failed", "inspect failed", "enroll", "manageable"}
 
@@ -73,25 +84,25 @@ def main() -> None:
 
     - Ensure standard BMC password is set, and other basic BMC settings.
 
-    - From BMC, discover basic chassis info: manufacturer, model, serial.
+    - From BMC, discover basic chassis info: manufacturer, model, serial,
 
     - Find or create this baremetal node in Ironic:
       - Set the name to "{manufacturer}-{servicetag}".
       - Set the driver as appropriate for the manufacturer/model.
       - Set the node's external_cmdb_id, if one was provided.
 
-    - Perform agent inspection via virtual-media boot to capture the full
-      hardware inventory and LLDP-confirmed switch topology.
+    - If the node is in maintenance from a previous failed enrollment, clear
+      it. If it is in maintenance for any other reason, refuse to proceed.
 
-      Using virtual-media avoids having to configure PXE during the initial
-      phase, however the IPA agent still requires DHCP autoconfiguration, so it
-      needs to be connected to the provisioning VLAN, and it needs at least one
-      port in Neutron to be configured for "enroll".
+    - If node is not in an enrollable state then refuse to proceed.
+
+    - Make ironic node "manageable" and run redfish inspection.  Post-inspection
+      hooks will populate node attributes, traits, inventory  and create
+      baremetal ports with all the required attributes based on the inventory
+      data and its LLDP-discovered switch topology.
 
     - Configure the Dell HTTP-boot BIOS entries using the LLDP-confirmed PXE
-      interfaces, then flip the node back to its final production http-ipxe boot
-      mode for cleaning and provisioning (we prefer PXE-based booting over
-      virtual media, for performance reasons).
+      interfaces
 
     - Run configured post-inspection runbooks in order. Log each failure.
       After a runbook failure:
@@ -109,9 +120,6 @@ def main() -> None:
     - Optionally apply firmware updates.
 
     - Transition the node to the 'available' state (implies cleaning).
-
-    - If the node is in maintenance from a previous failed enrollment, clear
-      it. If it is in maintenance for any other reason, refuse to proceed.
 
     - If enrollment fails after the node is found or created, put the node into
       maintenance mode with the failure as the reason, unless Ironic is still
@@ -302,39 +310,21 @@ def do_destructive_enroll(
     post_inspection_runbooks: list[str],
 ):
     """Inspect, configure and clean the node, leaving it available."""
-    # Out-of-band redfish inspection populates data including baremetal ports.
-    #
-    # Our hooks augment the ironic baremetal port with the BMC-reported
-    # interface name (e.g. NIC.Integrated.1-1) as well as some placeholder
-    # "enrol" dummy data that is required by Ironic/Neutron to perform agent
-    # inspection.  Neutron needs to assign a port to the provisioning network
-    # and it bails out unless we have ports with pxe_enabled, local_link_info,
-    # etc.
-    ironic_node.inspect_out_of_band(node)
-    inventory = ironic_node.get_node_inventory(node)
+    # Out-of-band redfish inspection creates the baremetal ports, and the
+    # understack-ports hook names them and sets their switch connections and
+    # PXE flag from the LLDP neighbours the BMC reports.
+    inventory = inspect_until_lldp(node)
 
-    # Agent inspection gathers LLDP and full hardware inventory.
-    #
-    # Virtual media boot makes Neutron behave differently to normal HTTP agent
-    # boot - in our normal configuration it fails to set up ports on the
-    # provisioning network.
-    #
-    # Therefore, we only use virtual media during our "enroll" phase, when the
-    # port data is set up in a manner that suits the Neutron algorithm.  If a
-    # normal PXE/HTTP port is available then we use it instead:
-
-    pxe_interface = ironic_node.pxe_enabled_bios_name(node)
-    update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
-    agent_inspection(node, virtual_media=not pxe_interface)
+    # If normal PXE/HTTP port is available then tell BIOS to use that interface
+    # for future network boots into the IPA image for cleaning or deployment:
 
     pxe_interface = ironic_node.pxe_enabled_bios_name(node)
     if not pxe_interface:
         raise RuntimeError(
-            f"[node:{node.uuid}] Agent inspection produced no pxe_enabled ports "
+            f"[node:{node.uuid}] Redfish inspection produced no pxe_enabled ports "
             "cannot configure HTTP boot."
         )
     logger.info("[node:%s] Selected PXE interface %s", node.uuid, pxe_interface)
-
     update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
 
     run_post_inspection_runbooks(node, post_inspection_runbooks)
@@ -350,6 +340,98 @@ def do_destructive_enroll(
         ironic_node.apply_firmware_updates(node)
 
     ironic_node.transition(node, target_state="provide", expected_state="available")
+
+
+class LldpTimeoutError(RuntimeError):
+    """The BMC reported no LLDP neighbours before LLDP_TIMEOUT_SECS."""
+
+
+def inspect_until_lldp(node: Node) -> dict:
+    """Run redfish inspection until it finds LLDP neighbours; return the inventory.
+
+    A powered-off server has no link, so the BMC has no LLDP data for it: we
+    power it on (into BIOS setup) and re-inspect until some interface has an
+    LLDP neighbour, for up to LLDP_TIMEOUT_SECS.
+
+    Only failures that LLDP still coming up explains are retried:
+
+    - inspection succeeds but no interface has an LLDP neighbour yet
+    - inspection fails with the understack-ports TopologyError, which happens
+      when only some ports are up yet (retried TOPOLOGY_ERROR_RETRIES times)
+
+    Any other inspection failure is raised at once, as is maintenance set on
+    the node while we wait (e.g. by Ironic after a power failure).
+    """
+    powered_on = ironic_node.power_on_parked(node)
+    started = time.monotonic()
+    deadline = started + LLDP_TIMEOUT_SECS
+    topology_retries = TOPOLOGY_ERROR_RETRIES
+
+    while True:
+        try:
+            ironic_node.inspect_out_of_band(node)
+        except ironic_exc.StateTransitionFailed:
+            current = _refresh_for_retry(node)
+            if topology_retries > 0 and "TopologyError" in (current.last_error or ""):
+                topology_retries -= 1
+                logger.warning(
+                    "[node:%s] Inspection found an incomplete switch topology, "
+                    "which could be because not all ports are up yet; "
+                    "retrying in %ss: %s",
+                    node.uuid,
+                    LLDP_RETRY_DELAY_SECS,
+                    current.last_error,
+                )
+                time.sleep(LLDP_RETRY_DELAY_SECS)
+                ironic_node.make_manageable(current)
+                continue
+            raise
+
+        inventory = ironic_node.get_node_inventory(node)
+        connected = ironic_node.lldp_connected_interface_names(inventory)
+        if connected:
+            logger.info(
+                "[node:%s] LLDP neighbours found for %s after %ds",
+                node.uuid,
+                ", ".join(connected),
+                time.monotonic() - started,
+            )
+            return inventory
+
+        if time.monotonic() + LLDP_RETRY_DELAY_SECS > deadline:
+            raise LldpTimeoutError(
+                f"[node:{node.uuid}] BMC reported no LLDP neighbours for any "
+                f"interface after {LLDP_TIMEOUT_SECS // 60} minutes"
+                f"{' (powered on at the start)' if powered_on else ''}; "
+                "check the cabling and that the switches send LLDP"
+            )
+        logger.info(
+            "[node:%s] No LLDP neighbours yet, re-inspecting in %ss",
+            node.uuid,
+            LLDP_RETRY_DELAY_SECS,
+        )
+        time.sleep(LLDP_RETRY_DELAY_SECS)
+        _refresh_for_retry(node)
+
+
+def _refresh_for_retry(node: Node) -> Node:
+    """Re-read the node before retrying, refusing to go on if in maintenance."""
+    current = ironic_node.refresh(
+        node,
+        fields=[
+            "uuid",
+            "provision_state",
+            "maintenance",
+            "maintenance_reason",
+            "last_error",
+        ],
+    )
+    if current.maintenance:
+        raise RuntimeError(
+            f"[node:{node.uuid}] Node went into maintenance while waiting for "
+            f"LLDP: {current.maintenance_reason}"
+        )
+    return current
 
 
 def run_post_inspection_runbooks(
@@ -398,35 +480,6 @@ def run_post_inspection_runbooks(
                     node.uuid,
                     runbook,
                 )
-
-
-def agent_inspection(node: Node, virtual_media=False) -> None:
-    """Run agent inspection booted, optionally via virtual media.
-
-    If requested,  the node is temporarily flipped to a virtual-media
-    boot_interface so the agent ramdisk boots from a BMC-attached ISO rather
-    than via PXE.  After initial inspection, the boot_interface is set back to
-    the steady-state value used for cleaning and provisioning.
-
-    If cleaning fails we don't reset the boot_interface (as Ironic won't let us
-    change that attribute in the inspect_failed state).
-    """
-    if virtual_media:
-        refreshed = ironic_node.refresh(node, fields=["driver"])
-        boot_interface = ironic_node.virtual_media_boot_interface_for(refreshed.driver)
-    else:
-        boot_interface = ironic_node.STEADY_STATE_BOOT_INTERFACE
-
-    logger.info(
-        "[node:%s] Switching boot_interface to %s for agent inspection",
-        node.uuid,
-        boot_interface,
-    )
-    ironic_node.patch(node, [f"boot_interface={boot_interface}"])
-    ironic_node.inspect(node)
-    ironic_node.patch(
-        node, [f"boot_interface={ironic_node.STEADY_STATE_BOOT_INTERFACE}"]
-    )
 
 
 def initialize_bmc(bmc: Bmc, old_password: str | None) -> ChassisInfo:

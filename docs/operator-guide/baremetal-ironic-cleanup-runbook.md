@@ -446,11 +446,11 @@ conf:
     inspector:
       add_ports: "all"
       extra_kernel_params: ipa-collect-lldp=1
-      hooks: "ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp,update-baremetal-port"
+      hooks: "ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp"
       keep_ports: "present"
 
     redfish:
-      inspection_hooks: "validate-interfaces,ports,port-bios-name,architecture,pci-devices,resource-class"
+      inspection_hooks: "validate-interfaces,ports,understack-ports,architecture,pci-devices,resource-class"
 ```
 
 Current meaning:

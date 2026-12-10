@@ -19,6 +19,12 @@ from understack_workflows.ironic_node import get_lldp_connected_interfaces
 from understack_workflows.main import enroll_server
 
 
+@pytest.fixture(autouse=True)
+def no_sleep(mocker):
+    """Never really wait in enrolment's LLDP retry loop."""
+    return mocker.patch.object(enroll_server.time, "sleep")
+
+
 def random_mac() -> str:
     return ":".join(f"{b:02x}" for b in secrets.token_bytes(6))
 
@@ -129,6 +135,7 @@ def make_ironic_client(
     inventory: dict | None = None,
     driver: str = "idrac",
     ports: list | None = None,
+    power_state: str = "power on",
 ):
     if inspect_interfaces is None:
         inspect_interfaces = ["idrac-redfish"]
@@ -165,6 +172,8 @@ def make_ironic_client(
             return SimpleNamespace(driver=driver)
         if ident == node_uuid and fields == ["inspect_interface"]:
             return SimpleNamespace(inspect_interface=next(inspect_interface_iter))
+        if ident == node_uuid and fields == ["power_state"]:
+            return SimpleNamespace(power_state=power_state)
         raise AssertionError(
             f"Unexpected node lookup ident={ident!r} fields={fields!r}"
         )
@@ -183,7 +192,7 @@ def make_port(*, address: str, pxe_enabled: bool, bios_name: str | None):
     )
 
 
-def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
+def test_enrol_happy_path_uses_redfish_inspection_only(mocker):
     device_info = make_device_info()
     fake_bmc = make_bmc(mocker, fake_sushy=make_raid_hardware())
     inventory = make_node_inventory(
@@ -198,9 +207,8 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             }
         ],
     )
-    # port-enroll-config hook has run during agent inspection and flagged
-    # pxe_enabled on LLDP-connected ports.  port-bios-name (OOB) stamped
-    # extra.bios_name earlier.
+    # The understack-ports hook has run during redfish inspection: it stamped
+    # extra.bios_name and flagged pxe_enabled on LLDP-connected ports.
     ports = [
         make_port(
             address="aa:aa:aa:aa:aa:01",
@@ -220,10 +228,9 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     ]
     fake_ironic, created_node = make_ironic_client(
         node_name="Dell-ABC123",
-        # OOB inspect, agent inspect, OOB inspect (post-RAID).
-        inspect_interfaces=["idrac-redfish", "idrac-redfish", "idrac-redfish"],
         inventory=inventory,
         ports=ports,
+        power_state="power off",
     )
 
     mocker.patch.object(enroll_server, "bmc_for_ip_address", return_value=fake_bmc)
@@ -259,7 +266,7 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     bmc_set_hostname.assert_called_once_with(fake_bmc, "None", "Dell-ABC123")
 
     # BIOS settings configured exactly once, using pxe_enabled port BIOS names.
-    update_dell_bios_settings.assert_any_call(
+    update_dell_bios_settings.assert_called_once_with(
         fake_bmc,
         pxe_interface="NIC.Integrated.1-1",
     )
@@ -305,14 +312,7 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             ),
             call(
                 created_node.uuid,
-                "inspect",  # OOB redfish inspect for bios_name / basic info
-                cleansteps=None,
-                runbook=None,
-                disable_ramdisk=None,
-            ),
-            call(
-                created_node.uuid,
-                "inspect",  # agent inspect via virtual media
+                "inspect",  # OOB redfish inspect: ports, LLDP, basic info
                 cleansteps=None,
                 runbook=None,
                 disable_ramdisk=None,
@@ -343,12 +343,18 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             ),
         ]
     )
+    # Powered off, so powered on through Ironic, parked in BIOS setup.
+    fake_ironic.node.set_boot_device.assert_called_once_with(
+        created_node.uuid, "bios", persistent=False
+    )
+    fake_ironic.node.set_power_state.assert_called_once_with(created_node.uuid, "on")
+
+    # Only redfish inspection: never agent inspection.
+    assert [
+        c.args[1] for c in fake_ironic.node.set_provision_state.call_args_list
+    ].count("inspect") == 2
 
     expected_reset = [{"op": "remove", "path": "/inspect_interface"}]
-    expected_ipxe_boot = [
-        {"op": "add", "path": "/boot_interface", "value": "http-ipxe"}
-    ]
-    expected_agent = [{"op": "add", "path": "/inspect_interface", "value": "agent"}]
     initial_update = fake_ironic.node.update.call_args_list[0]
     assert initial_update.args[0] == created_node.uuid
     assert {
@@ -358,9 +364,6 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     } in initial_update.args[1]
     assert fake_ironic.node.update.call_args_list[1:] == [
         call(created_node.uuid, expected_reset),  # OOB inspect prep
-        call(created_node.uuid, expected_ipxe_boot),
-        call(created_node.uuid, expected_agent),
-        call(created_node.uuid, expected_ipxe_boot),
         call(created_node.uuid, expected_reset),  # Post-RAID OOB inspect prep
     ]
 
@@ -390,7 +393,6 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
         node_name="Dell-ABC123",
         node_uuid="node-999",
         existing_node=existing_node,
-        inspect_interfaces=["idrac-redfish", "idrac-redfish"],
         inventory=inventory,
         ports=ports,
     )
@@ -435,13 +437,6 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
             ),
             call(
                 existing_node.uuid,
-                "inspect",  # Agent inspect via virtual media
-                cleansteps=None,
-                runbook=None,
-                disable_ramdisk=None,
-            ),
-            call(
-                existing_node.uuid,
                 "provide",
                 cleansteps=None,
                 runbook=None,
@@ -449,6 +444,57 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
             ),
         ]
     )
+    assert [
+        c.args[1] for c in fake_ironic.node.set_provision_state.call_args_list
+    ].count("inspect") == 1
+    # Already powered on: power is left alone.
+    fake_ironic.node.set_power_state.assert_not_called()
+
+
+def test_enrol_fails_when_redfish_inspection_finds_no_pxe_port(mocker):
+    """No LLDP-connected network port: BIOS is left alone and enrol fails."""
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
+    mocker.patch.object(
+        enroll_server, "bmc_for_ip_address", return_value=make_bmc(mocker)
+    )
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(enroll_server, "inspect_until_lldp", return_value={})
+    mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
+    mocker.patch.object(
+        enroll_server.ironic_node, "pxe_enabled_bios_name", return_value=None
+    )
+    mocker.patch.object(enroll_server.ironic_node, "refresh", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    bios = mocker.patch.object(enroll_server, "update_dell_bios_settings")
+    runbook = mocker.patch.object(
+        enroll_server.ironic_node, "run_post_inspection_runbook"
+    )
+    transition = mocker.patch.object(enroll_server.ironic_node, "transition")
+
+    with pytest.raises(
+        RuntimeError, match="Redfish inspection produced no pxe_enabled"
+    ):
+        enroll_server.enroll(
+            ip_address="10.0.0.10",
+            firmware_update=False,
+            raid_configure=False,
+            old_password=None,
+            external_cmdb_id=None,
+            post_inspection_runbooks=["first"],
+        )
+
+    bios.assert_not_called()
+    runbook.assert_not_called()
+    transition.assert_not_called()
 
 
 def test_apply_firmware_updates_runs_traits_in_numeric_order(mocker):
@@ -631,15 +677,13 @@ def test_post_inspection_runbook_order(mocker, runbooks):
     )
     mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
     mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(enroll_server, "inspect_until_lldp", return_value={})
     mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
-    mocker.patch.object(
-        enroll_server.ironic_node, "get_node_inventory", return_value={}
-    )
     mocker.patch.object(
         enroll_server.ironic_node, "pxe_enabled_bios_name", return_value="NIC.1"
     )
     events = MagicMock()
-    for name in ("agent_inspection", "update_dell_bios_settings", "configure_raid"):
+    for name in ("update_dell_bios_settings", "configure_raid"):
         events.attach_mock(mocker.patch.object(enroll_server, name), name)
     for name in ("run_post_inspection_runbook", "apply_firmware_updates", "transition"):
         events.attach_mock(mocker.patch.object(enroll_server.ironic_node, name), name)
@@ -654,8 +698,6 @@ def test_post_inspection_runbook_order(mocker, runbooks):
     )
 
     expected = [
-        call.update_dell_bios_settings(bmc, pxe_interface="NIC.1"),
-        call.agent_inspection(node, virtual_media=False),
         call.update_dell_bios_settings(bmc, pxe_interface="NIC.1"),
     ]
     expected.extend(
@@ -826,14 +868,11 @@ def test_post_inspection_runbook_failure_handling(
     )
     mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
     mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(enroll_server, "inspect_until_lldp", return_value={})
     mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
-    mocker.patch.object(
-        enroll_server.ironic_node, "get_node_inventory", return_value={}
-    )
     mocker.patch.object(
         enroll_server.ironic_node, "pxe_enabled_bios_name", return_value="NIC.1"
     )
-    mocker.patch.object(enroll_server, "agent_inspection")
     mocker.patch.object(enroll_server, "update_dell_bios_settings")
 
     events = MagicMock()
@@ -1457,3 +1496,139 @@ def test_runbook_retry_failure_with_maintenance_gives_operator_message(mocker):
         enroll_server.run_post_inspection_runbooks(node, ["first", "second"])
 
     assert runbook.call_count == 2
+
+
+def _lldp_inventory(connected: bool) -> dict:
+    """Inventory as stored by redfish inspection, with or without LLDP."""
+    return make_node_inventory(
+        connected_interface_names=["NIC.Integrated.1-1"] if connected else []
+    )
+
+
+@pytest.fixture
+def lldp_loop(mocker):
+    """Mock the Ironic calls made by inspect_until_lldp."""
+    node = SimpleNamespace(uuid="node-123", provision_state="manageable")
+    current = SimpleNamespace(
+        uuid="node-123",
+        provision_state="manageable",
+        maintenance=False,
+        maintenance_reason=None,
+        last_error=None,
+    )
+    m = SimpleNamespace(
+        node=node,
+        current=current,
+        power_on=mocker.patch.object(
+            enroll_server.ironic_node, "power_on_parked", return_value=True
+        ),
+        inspect=mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band"),
+        inventory=mocker.patch.object(enroll_server.ironic_node, "get_node_inventory"),
+        refresh=mocker.patch.object(
+            enroll_server.ironic_node, "refresh", return_value=current
+        ),
+        manage=mocker.patch.object(enroll_server.ironic_node, "make_manageable"),
+        clock=mocker.patch.object(enroll_server.time, "monotonic", return_value=0),
+    )
+    return m
+
+
+def test_inspect_until_lldp_first_time(lldp_loop, no_sleep):
+    lldp_loop.inventory.return_value = _lldp_inventory(connected=True)
+
+    result = enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert result == lldp_loop.inventory.return_value
+    lldp_loop.power_on.assert_called_once_with(lldp_loop.node)
+    lldp_loop.inspect.assert_called_once()
+    no_sleep.assert_not_called()
+
+
+def test_inspect_until_lldp_ignores_bmc_neighbour(lldp_loop):
+    """The iDRAC's own LLDP neighbour doesn't count as the server's."""
+    inventory = _lldp_inventory(connected=False)
+    inventory["plugin_data"]["parsed_lldp"] = {
+        "iDRAC.Embedded.1": {"switch_chassis_id": "aa:bb", "switch_port_id": "Gi1/0/1"}
+    }
+    lldp_loop.inventory.side_effect = [inventory, _lldp_inventory(connected=True)]
+
+    enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert lldp_loop.inspect.call_count == 2
+
+
+def test_inspect_until_lldp_waits_for_lldp(lldp_loop, no_sleep):
+    lldp_loop.inventory.side_effect = [
+        _lldp_inventory(connected=False),
+        _lldp_inventory(connected=False),
+        _lldp_inventory(connected=True),
+    ]
+
+    enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert lldp_loop.inspect.call_count == 3
+    assert no_sleep.call_args_list == [
+        call(enroll_server.LLDP_RETRY_DELAY_SECS),
+        call(enroll_server.LLDP_RETRY_DELAY_SECS),
+    ]
+    # The node is re-checked before each retry.
+    assert lldp_loop.refresh.call_count == 2
+
+
+def test_inspect_until_lldp_times_out(lldp_loop):
+    lldp_loop.inventory.return_value = _lldp_inventory(connected=False)
+    lldp_loop.clock.side_effect = [0, 0, enroll_server.LLDP_TIMEOUT_SECS]
+
+    with pytest.raises(enroll_server.LldpTimeoutError, match="no LLDP neighbours"):
+        enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert lldp_loop.inspect.call_count == 2
+
+
+def test_inspect_until_lldp_stops_if_maintenance_set(lldp_loop):
+    """E.g. Ironic set maintenance after a power failure: don't clear it."""
+    lldp_loop.inventory.return_value = _lldp_inventory(connected=False)
+    lldp_loop.current.maintenance = True
+    lldp_loop.current.maintenance_reason = "power failure"
+
+    with pytest.raises(RuntimeError, match=r"maintenance.*power failure"):
+        enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    lldp_loop.inspect.assert_called_once()
+
+
+def test_inspect_until_lldp_retries_topology_error_once(lldp_loop, no_sleep):
+    lldp_loop.inspect.side_effect = [ironic_exc.StateTransitionFailed("failed"), None]
+    lldp_loop.current.provision_state = "inspect failed"
+    lldp_loop.current.last_error = "Unexpected exception TopologyError during ..."
+    lldp_loop.inventory.return_value = _lldp_inventory(connected=True)
+
+    enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert lldp_loop.inspect.call_count == 2
+    # Ironic refuses the inspect_interface reset in "inspect failed".
+    lldp_loop.manage.assert_called_once_with(lldp_loop.current)
+    no_sleep.assert_called_once_with(enroll_server.LLDP_RETRY_DELAY_SECS)
+
+
+def test_inspect_until_lldp_repeated_topology_error_fails(lldp_loop):
+    lldp_loop.inspect.side_effect = ironic_exc.StateTransitionFailed("failed")
+    lldp_loop.current.last_error = "Unexpected exception TopologyError during ..."
+
+    with pytest.raises(ironic_exc.StateTransitionFailed):
+        enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    assert lldp_loop.inspect.call_count == 1 + enroll_server.TOPOLOGY_ERROR_RETRIES
+
+
+def test_inspect_until_lldp_other_failure_not_retried(lldp_loop, no_sleep):
+    """E.g. an unknown switch: waiting won't fix it."""
+    lldp_loop.inspect.side_effect = ironic_exc.StateTransitionFailed("failed")
+    lldp_loop.current.last_error = "LLDP shows interface(s) connected to unknown ..."
+
+    with pytest.raises(ironic_exc.StateTransitionFailed):
+        enroll_server.inspect_until_lldp(lldp_loop.node)
+
+    lldp_loop.inspect.assert_called_once()
+    lldp_loop.manage.assert_not_called()
+    no_sleep.assert_not_called()

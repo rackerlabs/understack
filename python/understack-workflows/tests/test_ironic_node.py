@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,9 +24,18 @@ def test_make_manageable(mocker, state):
         )
 
 
-@pytest.mark.parametrize("created", [True, False])
-def test_find_or_create_does_not_update_or_transition_node(mocker, created):
-    node = SimpleNamespace(uuid="node-123", provision_state="enroll")
+@pytest.mark.parametrize(
+    ("created", "maintenance"), [(True, False), (False, False), (False, True)]
+)
+def test_find_or_create_does_not_update_or_transition_node(
+    mocker, created, maintenance
+):
+    node = SimpleNamespace(
+        uuid="node-123",
+        provision_state="enroll",
+        maintenance=maintenance,
+        maintenance_reason="operator hold" if maintenance else None,
+    )
     client = mocker.patch.object(ironic_node, "IronicClient").return_value
     if created:
         client.get_node.side_effect = ironic_exceptions.NotFound()
@@ -67,3 +77,47 @@ def test_clear_maintenance_uses_node_uuid(mocker):
     ironic_node.clear_maintenance(node)
 
     client.client.node.set_maintenance.assert_called_once_with("node-123", False)
+
+
+@pytest.mark.parametrize(
+    ("power_state", "powered_on"),
+    [("power off", True), (None, True), ("power on", False)],
+)
+def test_power_on_parked(mocker, power_state, powered_on):
+    client = mocker.patch.object(ironic_node, "IronicClient").return_value
+    client.get_node.return_value = SimpleNamespace(power_state=power_state)
+    node = cast(Node, SimpleNamespace(uuid="node-123"))
+
+    assert ironic_node.power_on_parked(node) is powered_on
+
+    if powered_on:
+        client.client.node.set_boot_device.assert_called_once_with(
+            "node-123", "bios", persistent=False
+        )
+        client.client.node.set_power_state.assert_called_once_with("node-123", "on")
+    else:
+        client.client.node.set_power_state.assert_not_called()
+
+
+def test_lldp_connected_interface_names():
+    inventory = {
+        "inventory": {
+            "interfaces": [
+                {"name": "NIC.Integrated.1-1-1", "mac_address": "aa:00:00:00:00:01"},
+                {"name": "NIC.Integrated.1-2-1", "mac_address": "aa:00:00:00:00:02"},
+                {"name": "NIC.Slot.1-1-1", "mac_address": "aa:00:00:00:00:03"},
+            ]
+        },
+        "plugin_data": {
+            "parsed_lldp": {
+                "iDRAC.Embedded.1": {"switch_port_id": "Gi1/0/1"},
+                "NIC.Integrated.1-1-1": {"switch_port_id": "Ethernet1/1"},
+                "NIC.Slot.1-1-1": {"switch_port_id": "Not Available"},
+            }
+        },
+    }
+
+    assert ironic_node.lldp_connected_interface_names(inventory) == [
+        "NIC.Integrated.1-1-1"
+    ]
+    assert ironic_node.lldp_connected_interface_names({}) == []
