@@ -86,6 +86,10 @@ conf:
     # default: "(role:member and system_scope:all) or rule:service_role"
     "baremetal:node:update:parent_node": "(role:member and system_scope:all) or rule:service_role or (role:admin and project_id:%(node.owner)s)"
   ironic:
+    ironic_understack:
+      # Makes switch names from LLDP and switch nodes fully qualified in
+      # ports' local_link_connection.switch_info (e.g. f20-3-1.iad3.rackspace.net).
+      switch_name_suffix: .rackspace.net
     database:
       # The MariaDB operator writes the connection string into the
       # ironic-db-conn secret, which is projected into the config directory

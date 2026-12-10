@@ -31,6 +31,14 @@ def setup_conf():
                 "1d": "bmc",
             },
         ),
+        cfg.StrOpt(
+            "switch_name_suffix",
+            help="Domain suffix that makes a switch's short name fully "
+            "qualified (e.g. '.example.net'). Appended to switch names from "
+            "LLDP and switch nodes, unless already present, when recording "
+            "a port's switch connection (local_link_connection.switch_info).",
+            default="",
+        ),
         cfg.DictOpt(
             "pci_device_capabilities",
             help="Dictionary of pci device IDs (xxxx:xxxx) to capability name",

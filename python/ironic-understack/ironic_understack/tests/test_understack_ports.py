@@ -131,6 +131,14 @@ def switches(mocker):
     )
 
 
+@pytest.fixture(autouse=True)
+def switch_name_suffix(mocker):
+    return mocker.patch(
+        "ironic_understack.utils.switch_name.CONF.ironic_understack.switch_name_suffix",
+        ".rackspace.net",
+    )
+
+
 @pytest.fixture
 def trait_create(mocker):
     mocker.patch(
@@ -385,6 +393,24 @@ def test_removing_bios_name(mocker, switches, trait_create):
 
     assert port.name == "original-name"
     assert port.extra == {"client-id": "x"}
+
+
+@pytest.mark.parametrize(
+    ("suffix", "switch_info"),
+    [("", "f20-3-1.iad3"), (".Example.NET", "f20-3-1.iad3.example.net")],
+)
+def test_switch_name_suffix_is_configurable(
+    mocker, switches, trait_create, switch_name_suffix, suffix, switch_info
+):
+    mocker.patch(
+        "ironic_understack.utils.switch_name.CONF.ironic_understack.switch_name_suffix",
+        suffix,
+    )
+    port = _make_port(mocker, "11:11:11:11:11:11")
+
+    _run(mocker, [port])
+
+    assert port.local_link_connection["switch_info"] == switch_info
 
 
 def test_unchanged_port_is_not_saved(mocker, switches, trait_create):

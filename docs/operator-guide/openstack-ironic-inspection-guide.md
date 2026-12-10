@@ -344,6 +344,7 @@ Inspection hooks are configured in the Ironic configuration. Key settings in `ir
 |---------|---------|-------------|
 | `device_types_dir` | `/var/lib/understack/device-types` | Directory containing device type YAML definitions |
 | `switch_name_vlan_group_mapping` | See VLAN table above | Maps switch suffixes to VLAN group names |
+| `switch_name_suffix` | `""` (UnderStack sets `.rackspace.net`) | Domain appended to switch names, unless already present, in ports' `local_link_connection.switch_info` |
 | `pci_device_capabilities` | `{}` | Maps PCI device IDs (`vendor:product`) to capability names for `pci-device-capabilities` |
 
 ---

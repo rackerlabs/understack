@@ -14,6 +14,7 @@ from ironic_understack.conf import CONF
 from ironic_understack.utils.inspected_port import InspectedPort
 from ironic_understack.utils.ironic_wrapper import ironic_ports_for_node
 from ironic_understack.utils.nxos_api import normalize_mac
+from ironic_understack.utils.switch_name import normalise_switch_name
 
 LOG = logging.getLogger(__name__)
 
@@ -217,7 +218,7 @@ def _lldp_connections(task, plugin_data: dict) -> list[InspectedPort]:
 
         switch_name = switch_names.get(chassis_id)
         if not switch_name and lldp.get("switch_system_name"):
-            switch_name = _normalise_switch_name(lldp["switch_system_name"])
+            switch_name = normalise_switch_name(lldp["switch_system_name"])
         if not switch_name:
             unknown.append(f"{name} (chassis {chassis_id}, port {port_id})")
             continue
@@ -258,7 +259,7 @@ def _switch_names_by_chassis_mac(context) -> dict[str, str]:
     for switch_node in switch_nodes:
         mac = _mac_or_none((switch_node.extra or {}).get("chassis_mac_address"))
         if mac and switch_node.name:
-            found[mac] = _normalise_switch_name(switch_node.name)
+            found[mac] = normalise_switch_name(switch_node.name)
     return found
 
 
@@ -270,12 +271,6 @@ def _mac_or_none(value) -> str | None:
         return normalize_mac(value)
     except ValueError:
         return None
-
-
-def _normalise_switch_name(name: str) -> str:
-    suffix = ".rackspace.net"
-    name = str(name).lower()
-    return name if name.endswith(suffix) else name + suffix
 
 
 def _set_connections(task, ports: list, connections: list[InspectedPort]):

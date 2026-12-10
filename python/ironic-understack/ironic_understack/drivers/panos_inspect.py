@@ -287,15 +287,10 @@ def _update_ports_from_neighbors(
     """Create or update Ironic ports based on LLDP neighbor data."""
     from ironic_understack import conf
     from ironic_understack.utils.inspected_port import InspectedPort
+    from ironic_understack.utils.switch_name import normalise_switch_name
 
     node = task.node
     CONF = conf.CONF
-
-    def _normalize_switch_name(name: str) -> str:
-        """Normalize switch name to FQDN format matching baremetal servers."""
-        suffix = ".rackspace.net"
-        name = str(name).lower()
-        return name if name.endswith(suffix) else name + suffix
 
     # First, create InspectedPort objects for all neighbors with MACs
     inspected_ports = []
@@ -313,7 +308,7 @@ def _update_ports_from_neighbors(
             )
             continue
 
-        normalized_switch_name = _normalize_switch_name(neighbor["system_name"])
+        normalized_switch_name = normalise_switch_name(neighbor["system_name"])
 
         inspected_port = InspectedPort(
             mac_address=mac_address,
