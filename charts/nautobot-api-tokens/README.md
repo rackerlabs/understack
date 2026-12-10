@@ -22,7 +22,7 @@ Helm chart that manages Nautobot users and API tokens from Kubernetes Secret ref
 ## Image behavior
 
 - Default image is upstream Nautobot.
-- Default tag comes from chart `appVersion` (currently `3.0.7`).
+- Default tag comes from chart `appVersion` (currently `3.3.0`).
 - You can override image repository/tag/pullPolicy in values.
 
 ## Config behavior
@@ -37,7 +37,7 @@ Helm chart that manages Nautobot users and API tokens from Kubernetes Secret ref
 ```yaml
 image:
   repository: ghcr.io/nautobot/nautobot
-  tag: "3.0.7"
+  tag: "3.3.0"
   pullPolicy: IfNotPresent
 
 nautobot:
