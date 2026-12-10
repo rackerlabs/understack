@@ -66,6 +66,11 @@ The reconcile work is real logic, not a simple apply. A few examples:
   can't change (`network_type`, `physical_network`) make the CR fail clearly if
   they don't match.
 - **IronicRunbook**: similar logic against the Ironic baremetal API.
+- **GlanceImage** (`plugins/glance/images/reconcile.py`): create the image
+  under the CR's ID and have Glance fetch it with `web-download`. The import
+  outlives the hook, so the CR reports `Progressing`
+  (`ReconcileResult.in_progress`) until a later run verifies the stored sha512.
+  Never pruned; see `docs/operator-guide/openstack-glance.md`.
 
 ### Ownership model
 

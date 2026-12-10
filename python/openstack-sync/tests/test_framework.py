@@ -317,6 +317,7 @@ def test_framework_import_boundary_keeps_facade_at_edges():
         "status.py",
     }
     hook_entrypoints = {
+        "glance_images.py",
         "ironic_runbooks.py",
         "placeholder.py",
         "router_flavors.py",

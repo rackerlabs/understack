@@ -1,0 +1,366 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: glanceimages.glance.understack.rackspace.net
+spec:
+  group: glance.understack.rackspace.net
+  names:
+    categories:
+    - openstack-sync
+    - glance
+    kind: GlanceImage
+    listKind: GlanceImageList
+    plural: glanceimages
+    shortNames:
+    - gi
+    singular: glanceimage
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    additionalPrinterColumns:
+    - name: Name
+      type: string
+      jsonPath: .spec.name
+    - name: ID
+      type: string
+      jsonPath: .spec.id
+      priority: 1
+    - name: Lifecycle
+      type: string
+      jsonPath: .spec.lifecycle
+    - name: Visibility
+      type: string
+      jsonPath: .spec.visibility
+    - name: Glance
+      type: string
+      jsonPath: .status.glanceStatus
+    - name: Verified
+      type: boolean
+      jsonPath: .status.hashVerified
+    - name: SyncStatus
+      type: string
+      jsonPath: .status.syncStatus
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    schema:
+      openAPIV3Schema:
+        description: >-
+          GlanceImage defines one Glance image under a caller-chosen ID, so the
+          same CR gives the same image at every site. Glance fetches the data
+          with its web-download import; the image stays private and hidden until
+          Glance's sha512 of the stored data matches spec.content.hash. The id
+          and content are immutable. Deleting a CR never deletes its image; set
+          spec.lifecycle to retired instead. See
+          docs/operator-guide/openstack-glance.md.
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            required:
+            - cloudCredentialsRef
+            - id
+            - name
+            - visibility
+            - content
+            properties:
+              cloudCredentialsRef:
+                description: >-
+                  cloudCredentialsRef points to a Kubernetes Secret containing
+                  an OpenStack clouds.yaml file. The operator reads this secret
+                  directly at reconcile time; no volume mount is required.
+                type: object
+                required:
+                - secretName
+                - cloudName
+                properties:
+                  secretName:
+                    description: >-
+                      Name of a Secret in the same namespace as this resource.
+                      The Secret must contain a key named clouds.yaml holding
+                      an OpenStack clouds.yaml file.
+                    type: string
+                    minLength: 1
+                    maxLength: 253
+                  cloudName:
+                    description: >-
+                      Name of the cloud entry within the clouds.yaml to
+                      authenticate as.
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+              id:
+                description: >-
+                  The Glance image ID, the same at every site. Immutable, and
+                  never reusable once Glance has held it, even after the image
+                  is deleted.
+                type: string
+                minLength: 36
+                maxLength: 36
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: id is immutable
+              name:
+                description: >-
+                  The image name users see. Glance allows duplicate names.
+                type: string
+                minLength: 1
+                maxLength: 255
+              lifecycle:
+                description: >-
+                  active: listed and usable. deprecated: also marked
+                  understack_lifecycle=deprecated. hidden: unlisted (os_hidden)
+                  but bootable by ID. retired: hidden and deactivated.
+                type: string
+                enum:
+                - active
+                - deprecated
+                - hidden
+                - retired
+                default: active
+              visibility:
+                description: >-
+                  Glance visibility once the data is verified; private until
+                  then.
+                type: string
+                enum:
+                - public
+                - private
+                - shared
+                - community
+              protected:
+                description: >-
+                  When true, Glance refuses to delete the image.
+                type: boolean
+                default: false
+              min_disk:
+                description: Minimum disk size in GB needed to boot the image.
+                type: integer
+                format: int32
+                minimum: 0
+                default: 0
+              min_ram:
+                description: Minimum RAM in MB needed to boot the image.
+                type: integer
+                format: int32
+                minimum: 0
+                default: 0
+              tags:
+                description: Image tags. The operator replaces the whole set.
+                type: array
+                maxItems: 64
+                x-kubernetes-list-type: set
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+              properties:
+                description: >-
+                  Custom image properties. A key removed here is removed from
+                  the image only if the operator set it. Core image field names
+                  and the os_glance_ and understack_ prefixes are reserved.
+                type: object
+                maxProperties: 64
+                additionalProperties:
+                  type: string
+                  maxLength: 65535
+                x-kubernetes-validations:
+                - rule: >-
+                    self.all(k, size(k) <= 255 &&
+                    !(k in ['checksum', 'container_format', 'created_at',
+                    'direct_url', 'disk_format', 'file', 'id', 'locations',
+                    'min_disk', 'min_ram', 'name', 'os_hash_algo',
+                    'os_hash_value', 'os_hidden', 'owner', 'protected',
+                    'schema', 'self', 'size', 'status', 'stores', 'tags',
+                    'updated_at', 'virtual_size', 'visibility']) &&
+                    !k.startsWith('os_glance_') && !k.startsWith('understack_'))
+                  message: >-
+                    property names must be at most 255 characters, must not be
+                    core image fields, and must not start with os_glance_ or
+                    understack_
+              content:
+                description: >-
+                  The image data. Immutable: new data needs a new CR with a new
+                  id.
+                type: object
+                required:
+                - disk_format
+                - hash
+                - source
+                x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: content is immutable; publish new data under a new id
+                - rule: >-
+                    self.source.type != 'web-download' ||
+                    self.hash.algorithm == 'sha512'
+                  message: >-
+                    a web-download source needs a sha512 hash, the algorithm
+                    Glance hashes stored data with
+                properties:
+                  disk_format:
+                    type: string
+                    enum:
+                    - ami
+                    - ari
+                    - aki
+                    - vhd
+                    - vhdx
+                    - vmdk
+                    - raw
+                    - qcow2
+                    - vdi
+                    - ploop
+                    - iso
+                  container_format:
+                    type: string
+                    enum:
+                    - ami
+                    - ari
+                    - aki
+                    - bare
+                    - ovf
+                    - ova
+                    - docker
+                    - compressed
+                    default: bare
+                  hash:
+                    description: >-
+                      Hash of the image data. The image stays private and hidden
+                      until Glance's os_hash_value equals it.
+                    type: object
+                    required:
+                    - algorithm
+                    - value
+                    properties:
+                      algorithm:
+                        type: string
+                        enum:
+                        - sha512
+                      value:
+                        description: Lowercase hex digest.
+                        type: string
+                        minLength: 128
+                        maxLength: 128
+                        pattern: ^[0-9a-f]+$
+                  source:
+                    description: >-
+                      Where the data comes from: type selects the source, and
+                      the field of the same name holds its settings.
+                    type: object
+                    required:
+                    - type
+                    x-kubernetes-validations:
+                    - rule: (self.type == 'web-download') == has(self.web_download)
+                      message: web_download must be set exactly when type is web-download
+                    properties:
+                      type:
+                        description: >-
+                          web-download: Glance fetches the URL itself, so the
+                          Glance API pods must be able to reach it.
+                        type: string
+                        enum:
+                        - web-download
+                      web_download:
+                        type: object
+                        required:
+                        - url
+                        properties:
+                          url:
+                            description: >-
+                              Pinned, versioned URL of the image file. Every
+                              site fetches it, so it must keep serving the same
+                              data.
+                            type: string
+                            minLength: 1
+                            maxLength: 2048
+                            pattern: ^https?://
+          status:
+            description: GlanceImageStatus defines the observed sync state.
+            type: object
+            properties:
+              syncStatus:
+                description: >-
+                  Synced once the image is verified and converged; Progressing
+                  while Glance is still importing; Failed when it needs
+                  attention.
+                type: string
+                enum:
+                - Synced
+                - Progressing
+                - Failed
+                - Unknown
+              lastSyncTime:
+                description: LastSyncTime is the last time the operator attempted to sync the image.
+                type: string
+                format: date-time
+              observedGeneration:
+                description: ObservedGeneration is the metadata generation last processed by the operator.
+                type: integer
+                format: int64
+              message:
+                description: Message provides details about the last sync attempt.
+                type: string
+                maxLength: 2048
+              imageID:
+                description: The Glance image ID the operator reconciled.
+                type: string
+                maxLength: 36
+              glanceStatus:
+                description: The image status Glance last reported.
+                type: string
+                maxLength: 64
+              hashVerified:
+                description: >-
+                  Whether Glance's hash of the stored data matched
+                  spec.content.hash on the last sync.
+                type: boolean
+              importAttempts:
+                description: How many web-download imports the operator has started.
+                type: integer
+                format: int32
+                minimum: 0
+              conditions:
+                description: Conditions describe current observed state.
+                type: array
+                maxItems: 8
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  properties:
+                    type:
+                      type: string
+                      maxLength: 64
+                    status:
+                      type: string
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                    reason:
+                      type: string
+                      maxLength: 128
+                    message:
+                      type: string
+                      maxLength: 2048
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                    lastTransitionTime:
+                      type: string
+                      format: date-time
+    subresources:
+      status: {}
