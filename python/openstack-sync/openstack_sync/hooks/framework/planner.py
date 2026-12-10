@@ -24,6 +24,11 @@ def _status_is_current(resource: SyncResource) -> bool:
     The hook's own status patch surfaces as a Modified event carrying the same
     ``metadata.generation``. Without this check the hook would reconcile itself
     in a loop.
+
+    Only ``Synced`` counts. A ``Progressing`` CR is still converging, so its
+    Modified events are reconciled to move it along. That cannot loop: a
+    reconcile that finds nothing new produces the same status, the patch is
+    skipped as a no-op, and no further event follows.
     """
     status = resource.current_status
     return (

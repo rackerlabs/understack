@@ -750,6 +750,16 @@ def test_patch_resource_status_uses_the_given_reason_on_failure():
     assert condition["reason"] == "NautobotPrefixMissing"
 
 
+def test_patch_resource_status_progressing_is_not_ready():
+    """A resource still converging reports Ready=False with its reason."""
+    condition = _written_condition(
+        sync_status="Progressing", message="importing", reason="Progressing"
+    )
+
+    assert condition["status"] == "False"
+    assert condition["reason"] == "Progressing"
+
+
 def test_patch_resource_status_ignores_reason_when_synced():
     """A synced CR always reports Reconciled; there is nothing to disambiguate."""
     condition = _written_condition(

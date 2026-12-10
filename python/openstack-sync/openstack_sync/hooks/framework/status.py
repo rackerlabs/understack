@@ -62,3 +62,16 @@ def synced_message(noun: str, notes: list[str]) -> str:
     if not notes:
         return message
     return f"{message}; needs manual action: {'; '.join(notes)}"
+
+
+def progressing_message(noun: str, in_progress: str, notes: list[str]) -> str:
+    """Return the Progressing message: what the resource is waiting on.
+
+    Keep *in_progress* stable while nothing changes. Each distinct message is a
+    status write, and each write is a Modified event that reconciles the CR
+    again.
+    """
+    message = f"Reconciling {noun}: {in_progress}"
+    if not notes:
+        return message
+    return f"{message}; needs manual action: {'; '.join(notes)}"
