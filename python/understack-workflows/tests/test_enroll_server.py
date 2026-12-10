@@ -183,7 +183,7 @@ def make_port(*, address: str, pxe_enabled: bool, bios_name: str | None):
     )
 
 
-def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
+def test_enrol_happy_path_uses_redfish_inspection_only(mocker):
     device_info = make_device_info()
     fake_bmc = make_bmc(mocker, fake_sushy=make_raid_hardware())
     inventory = make_node_inventory(
@@ -198,9 +198,8 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             }
         ],
     )
-    # port-enroll-config hook has run during agent inspection and flagged
-    # pxe_enabled on LLDP-connected ports.  port-bios-name (OOB) stamped
-    # extra.bios_name earlier.
+    # The understack-ports hook has run during redfish inspection: it stamped
+    # extra.bios_name and flagged pxe_enabled on LLDP-connected ports.
     ports = [
         make_port(
             address="aa:aa:aa:aa:aa:01",
@@ -220,8 +219,6 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     ]
     fake_ironic, created_node = make_ironic_client(
         node_name="Dell-ABC123",
-        # OOB inspect, agent inspect, OOB inspect (post-RAID).
-        inspect_interfaces=["idrac-redfish", "idrac-redfish", "idrac-redfish"],
         inventory=inventory,
         ports=ports,
     )
@@ -259,7 +256,7 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     bmc_set_hostname.assert_called_once_with(fake_bmc, "None", "Dell-ABC123")
 
     # BIOS settings configured exactly once, using pxe_enabled port BIOS names.
-    update_dell_bios_settings.assert_any_call(
+    update_dell_bios_settings.assert_called_once_with(
         fake_bmc,
         pxe_interface="NIC.Integrated.1-1",
     )
@@ -305,14 +302,7 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             ),
             call(
                 created_node.uuid,
-                "inspect",  # OOB redfish inspect for bios_name / basic info
-                cleansteps=None,
-                runbook=None,
-                disable_ramdisk=None,
-            ),
-            call(
-                created_node.uuid,
-                "inspect",  # agent inspect via virtual media
+                "inspect",  # OOB redfish inspect: ports, LLDP, basic info
                 cleansteps=None,
                 runbook=None,
                 disable_ramdisk=None,
@@ -343,12 +333,12 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
             ),
         ]
     )
+    # Only redfish inspection: never agent inspection.
+    assert [
+        c.args[1] for c in fake_ironic.node.set_provision_state.call_args_list
+    ].count("inspect") == 2
 
     expected_reset = [{"op": "remove", "path": "/inspect_interface"}]
-    expected_ipxe_boot = [
-        {"op": "add", "path": "/boot_interface", "value": "http-ipxe"}
-    ]
-    expected_agent = [{"op": "add", "path": "/inspect_interface", "value": "agent"}]
     initial_update = fake_ironic.node.update.call_args_list[0]
     assert initial_update.args[0] == created_node.uuid
     assert {
@@ -358,9 +348,6 @@ def test_enrol_happy_path_uses_virtual_media_inspect_and_flips_back(mocker):
     } in initial_update.args[1]
     assert fake_ironic.node.update.call_args_list[1:] == [
         call(created_node.uuid, expected_reset),  # OOB inspect prep
-        call(created_node.uuid, expected_ipxe_boot),
-        call(created_node.uuid, expected_agent),
-        call(created_node.uuid, expected_ipxe_boot),
         call(created_node.uuid, expected_reset),  # Post-RAID OOB inspect prep
     ]
 
@@ -390,7 +377,6 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
         node_name="Dell-ABC123",
         node_uuid="node-999",
         existing_node=existing_node,
-        inspect_interfaces=["idrac-redfish", "idrac-redfish"],
         inventory=inventory,
         ports=ports,
     )
@@ -435,13 +421,6 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
             ),
             call(
                 existing_node.uuid,
-                "inspect",  # Agent inspect via virtual media
-                cleansteps=None,
-                runbook=None,
-                disable_ramdisk=None,
-            ),
-            call(
-                existing_node.uuid,
                 "provide",
                 cleansteps=None,
                 runbook=None,
@@ -449,6 +428,57 @@ def test_enrol_existing_failed_node_recovers_and_updates(mocker):
             ),
         ]
     )
+    assert [
+        c.args[1] for c in fake_ironic.node.set_provision_state.call_args_list
+    ].count("inspect") == 1
+
+
+def test_enrol_fails_when_redfish_inspection_finds_no_pxe_port(mocker):
+    """No LLDP-connected network port: BIOS is left alone and enrol fails."""
+    node = SimpleNamespace(
+        maintenance=False,
+        uuid="node-123",
+        name="Dell-ABC123",
+        provision_state="manageable",
+    )
+    mocker.patch.object(
+        enroll_server, "bmc_for_ip_address", return_value=make_bmc(mocker)
+    )
+    mocker.patch.object(
+        enroll_server, "initialize_bmc", return_value=make_device_info()
+    )
+    mocker.patch.object(enroll_server.ironic_node, "find_or_create", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "update_ironic_node")
+    mocker.patch.object(enroll_server.ironic_node, "inspect_out_of_band")
+    mocker.patch.object(
+        enroll_server.ironic_node, "get_node_inventory", return_value={}
+    )
+    mocker.patch.object(
+        enroll_server.ironic_node, "pxe_enabled_bios_name", return_value=None
+    )
+    mocker.patch.object(enroll_server.ironic_node, "refresh", return_value=node)
+    mocker.patch.object(enroll_server.ironic_node, "set_maintenance")
+    bios = mocker.patch.object(enroll_server, "update_dell_bios_settings")
+    runbook = mocker.patch.object(
+        enroll_server.ironic_node, "run_post_inspection_runbook"
+    )
+    transition = mocker.patch.object(enroll_server.ironic_node, "transition")
+
+    with pytest.raises(
+        RuntimeError, match="Redfish inspection produced no pxe_enabled"
+    ):
+        enroll_server.enroll(
+            ip_address="10.0.0.10",
+            firmware_update=False,
+            raid_configure=False,
+            old_password=None,
+            external_cmdb_id=None,
+            post_inspection_runbooks=["first"],
+        )
+
+    bios.assert_not_called()
+    runbook.assert_not_called()
+    transition.assert_not_called()
 
 
 def test_apply_firmware_updates_runs_traits_in_numeric_order(mocker):
@@ -639,7 +669,7 @@ def test_post_inspection_runbook_order(mocker, runbooks):
         enroll_server.ironic_node, "pxe_enabled_bios_name", return_value="NIC.1"
     )
     events = MagicMock()
-    for name in ("agent_inspection", "update_dell_bios_settings", "configure_raid"):
+    for name in ("update_dell_bios_settings", "configure_raid"):
         events.attach_mock(mocker.patch.object(enroll_server, name), name)
     for name in ("run_post_inspection_runbook", "apply_firmware_updates", "transition"):
         events.attach_mock(mocker.patch.object(enroll_server.ironic_node, name), name)
@@ -654,8 +684,6 @@ def test_post_inspection_runbook_order(mocker, runbooks):
     )
 
     expected = [
-        call.update_dell_bios_settings(bmc, pxe_interface="NIC.1"),
-        call.agent_inspection(node, virtual_media=False),
         call.update_dell_bios_settings(bmc, pxe_interface="NIC.1"),
     ]
     expected.extend(
@@ -833,7 +861,6 @@ def test_post_inspection_runbook_failure_handling(
     mocker.patch.object(
         enroll_server.ironic_node, "pxe_enabled_bios_name", return_value="NIC.1"
     )
-    mocker.patch.object(enroll_server, "agent_inspection")
     mocker.patch.object(enroll_server, "update_dell_bios_settings")
 
     events = MagicMock()

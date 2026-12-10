@@ -23,9 +23,18 @@ def test_make_manageable(mocker, state):
         )
 
 
-@pytest.mark.parametrize("created", [True, False])
-def test_find_or_create_does_not_update_or_transition_node(mocker, created):
-    node = SimpleNamespace(uuid="node-123", provision_state="enroll")
+@pytest.mark.parametrize(
+    ("created", "maintenance"), [(True, False), (False, False), (False, True)]
+)
+def test_find_or_create_does_not_update_or_transition_node(
+    mocker, created, maintenance
+):
+    node = SimpleNamespace(
+        uuid="node-123",
+        provision_state="enroll",
+        maintenance=maintenance,
+        maintenance_reason="operator hold" if maintenance else None,
+    )
     client = mocker.patch.object(ironic_node, "IronicClient").return_value
     if created:
         client.get_node.side_effect = ironic_exceptions.NotFound()

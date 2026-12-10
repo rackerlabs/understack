@@ -88,6 +88,16 @@ def find_or_create(attrs: NodeAttributes) -> Node:
             attrs.name,
             node.provision_state,
         )
+
+        if node.maintenance:
+            logger.debug(
+                "Node %s is in maintenance_mode with reason %s",
+                node.uuid,
+                node.maintenance_reason,
+            )
+        else:
+            logger.debug("Node %s is not in maintenance mode", node.uuid)
+
     except ironicclient.common.apiclient.exceptions.NotFound:
         logger.debug(
             "Baremetal Node with name %s not found in Ironic, creating.", attrs.name

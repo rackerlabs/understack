@@ -73,25 +73,25 @@ def main() -> None:
 
     - Ensure standard BMC password is set, and other basic BMC settings.
 
-    - From BMC, discover basic chassis info: manufacturer, model, serial.
+    - From BMC, discover basic chassis info: manufacturer, model, serial,
 
     - Find or create this baremetal node in Ironic:
       - Set the name to "{manufacturer}-{servicetag}".
       - Set the driver as appropriate for the manufacturer/model.
       - Set the node's external_cmdb_id, if one was provided.
 
-    - Perform agent inspection via virtual-media boot to capture the full
-      hardware inventory and LLDP-confirmed switch topology.
+    - If the node is in maintenance from a previous failed enrollment, clear
+      it. If it is in maintenance for any other reason, refuse to proceed.
 
-      Using virtual-media avoids having to configure PXE during the initial
-      phase, however the IPA agent still requires DHCP autoconfiguration, so it
-      needs to be connected to the provisioning VLAN, and it needs at least one
-      port in Neutron to be configured for "enroll".
+    - If node is not in an enrollable state then refuse to proceed.
+
+    - Make ironic node "manageable" and run redfish inspection.  Post-inspection
+      hooks will populate node attributes, traits, inventory  and create
+      baremetal ports with all the required attributes based on the inventory
+      data and its LLDP-discovered switch topology.
 
     - Configure the Dell HTTP-boot BIOS entries using the LLDP-confirmed PXE
-      interfaces, then flip the node back to its final production http-ipxe boot
-      mode for cleaning and provisioning (we prefer PXE-based booting over
-      virtual media, for performance reasons).
+      interfaces
 
     - Run configured post-inspection runbooks in order. Log each failure.
       After a runbook failure:
@@ -109,9 +109,6 @@ def main() -> None:
     - Optionally apply firmware updates.
 
     - Transition the node to the 'available' state (implies cleaning).
-
-    - If the node is in maintenance from a previous failed enrollment, clear
-      it. If it is in maintenance for any other reason, refuse to proceed.
 
     - If enrollment fails after the node is found or created, put the node into
       maintenance mode with the failure as the reason, unless Ironic is still
@@ -313,28 +310,16 @@ def do_destructive_enroll(
     ironic_node.inspect_out_of_band(node)
     inventory = ironic_node.get_node_inventory(node)
 
-    # Agent inspection gathers LLDP and full hardware inventory.
-    #
-    # Virtual media boot makes Neutron behave differently to normal HTTP agent
-    # boot - in our normal configuration it fails to set up ports on the
-    # provisioning network.
-    #
-    # Therefore, we only use virtual media during our "enroll" phase, when the
-    # port data is set up in a manner that suits the Neutron algorithm.  If a
-    # normal PXE/HTTP port is available then we use it instead:
-
-    pxe_interface = ironic_node.pxe_enabled_bios_name(node)
-    update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
-    agent_inspection(node, virtual_media=not pxe_interface)
+    # If normal PXE/HTTP port is available then tell BIOS to use that interface
+    # for future network boots into the IPA image for cleaning or deployment:
 
     pxe_interface = ironic_node.pxe_enabled_bios_name(node)
     if not pxe_interface:
         raise RuntimeError(
-            f"[node:{node.uuid}] Agent inspection produced no pxe_enabled ports "
+            f"[node:{node.uuid}] Redfish inspection produced no pxe_enabled ports "
             "cannot configure HTTP boot."
         )
     logger.info("[node:%s] Selected PXE interface %s", node.uuid, pxe_interface)
-
     update_dell_bios_settings(bmc, pxe_interface=pxe_interface)
 
     run_post_inspection_runbooks(node, post_inspection_runbooks)
@@ -398,35 +383,6 @@ def run_post_inspection_runbooks(
                     node.uuid,
                     runbook,
                 )
-
-
-def agent_inspection(node: Node, virtual_media=False) -> None:
-    """Run agent inspection booted, optionally via virtual media.
-
-    If requested,  the node is temporarily flipped to a virtual-media
-    boot_interface so the agent ramdisk boots from a BMC-attached ISO rather
-    than via PXE.  After initial inspection, the boot_interface is set back to
-    the steady-state value used for cleaning and provisioning.
-
-    If cleaning fails we don't reset the boot_interface (as Ironic won't let us
-    change that attribute in the inspect_failed state).
-    """
-    if virtual_media:
-        refreshed = ironic_node.refresh(node, fields=["driver"])
-        boot_interface = ironic_node.virtual_media_boot_interface_for(refreshed.driver)
-    else:
-        boot_interface = ironic_node.STEADY_STATE_BOOT_INTERFACE
-
-    logger.info(
-        "[node:%s] Switching boot_interface to %s for agent inspection",
-        node.uuid,
-        boot_interface,
-    )
-    ironic_node.patch(node, [f"boot_interface={boot_interface}"])
-    ironic_node.inspect(node)
-    ironic_node.patch(
-        node, [f"boot_interface={ironic_node.STEADY_STATE_BOOT_INTERFACE}"]
-    )
 
 
 def initialize_bmc(bmc: Bmc, old_password: str | None) -> ChassisInfo:
