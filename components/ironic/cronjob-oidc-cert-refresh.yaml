@@ -1,12 +1,10 @@
 ---
-# Refreshes the ironic-oidc-https-cert ConfigMap with the current TLS
-# certificate presented by the dex endpoint.  Ironic reads this file on
-# every set_oidc_config step (oidc_https_certificate_file), so the new
-# cert reaches iDRAC on the next step run without a conductor restart.
-#
-# Schedule: 1st and 15th of each month (~14-day cadence).
-# Let's Encrypt certs are valid for 90 days and rotate at ~60 days,
-# so this gives a comfortable renewal margin.
+# Refresh the Dex issuing CA and run bmc-sso-dex on eligible idle iDRACs.
+# When the ConfigMap changes, the runbook waits for the next run so the new
+# CA can reach the conductors. No provider slot is cleared.
+# The Ironic driver records the certificate each node registered
+# and this job only reads that record. Available, busy and maintenance
+# nodes are deferred; nodes in failure states are not retried automatically.
 #
 # The dex host is derived from oidc_discovery_url in the
 # ironic-bmc-sso-oidc-ini secret (optional).  On sites without BMC SSO
@@ -17,7 +15,7 @@ kind: CronJob
 metadata:
   name: ironic-oidc-cert-refresh
 spec:
-  schedule: "0 3 1,15 * *"
+  schedule: "0 * * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -29,10 +27,13 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: cert-refresh
-              # Includes Python 3 and kubectl for the shared refresh script.
-              image: ghcr.io/flant/shell-operator:v1.20.6
+              # Includes Python, kubectl, and OpenStackSDK.
+              image: ghcr.io/rackerlabs/understack/ironic:2026.2
               imagePullPolicy: IfNotPresent
-              command: [python3, /scripts/refresh-oidc-cert.py]
+              command: [python3, /scripts/refresh-oidc-cert.py, --runbook]
+              envFrom:
+                - secretRef:
+                    name: ironic-keystone-user
               volumeMounts:
                 - name: ironic-bmc-sso-oidc-ini
                   mountPath: /etc/ironic/ironic.conf.d
