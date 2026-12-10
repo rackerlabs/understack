@@ -290,8 +290,13 @@ conf:
 
         # add using the identity provider 'sso' with the protocol 'openid'
         <Location /v3/OS-FEDERATION/identity_providers/sso/protocols/openid/auth>
-          Require valid-user
-          AuthType openid-connect
+          # accept a browser session or an OAuth 2.0 bearer token
+          AuthType auth-openidc
+          # only allow tokens issued to these clients
+          # keystone: browser session (ID token issued to keystone)
+          Require claim aud:keystone
+          # osc: OpenStack CLI device flow
+          Require claim aud:osc
         </Location>
         # websso support
         <Location /v3/auth/OS-FEDERATION/websso/openid>
