@@ -145,14 +145,14 @@ Used by the `redfish` and `idrac-redfish` inspect interfaces. These run when
 inspecting a server through its BMC, without booting it.
 
 ```text
-validate-interfaces,ports,port-bios-name,architecture,pci-devices,accelerators,resource-class,chassis_model,pci-device-capabilities
+validate-interfaces,ports,understack-ports,architecture,pci-devices,accelerators,resource-class,chassis_model,pci-device-capabilities
 ```
 
 | Order | Hook | Source | Why it's enabled |
 |-------|------|--------|------------------|
 | 1 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data from the inventory. `ports` depends on it. |
 | 2 | `ports` | Ironic | Creates a baremetal port for every interface (`[inspector] add_ports = all`) and deletes ports whose MAC is no longer in the inventory (`keep_ports = present`). Redfish inspection is where server ports come from. |
-| 3 | `port-bios-name` | UnderStack | Names each port `<node>:<bios name>` and sets `extra.bios_name`. It clears the PXE flag `ports` sets on new ports. If no port is left PXE-enabled, it gives one port an `enrol` placeholder so the node can boot the agent. It depends on `ports`. |
+| 3 | `understack-ports` | UnderStack | Names each port `<node>:<bios name>` and sets `extra.bios_name`. From the LLDP neighbours the BMC reports (`plugin_data['parsed_lldp']`), it sets each port's `local_link_connection`, `physical_network`, `category` and `pxe_enabled`, and the `CUSTOM_<GROUP>_SWITCH` traits, finding each switch by its chassis MAC. Requires `lldp chassis-id switch` on the switches, and uses LLDP data only from the `idrac-redfish` inspect interfaces (Dell); for other inspect interfaces it logs a warning and ignores it. Inspection fails, with no port changed, if LLDP shows an interface connected to a switch it can't find. With no LLDP data for the node's interfaces, it leaves connections and traits untouched and only clears the PXE flag `ports` sets on new ports. It depends on `validate-interfaces` and `ports`. |
 | 4 | `architecture` | Ironic | Sets `properties.cpu_arch`. |
 | 5 | `pci-devices` | Ironic | Counts PCI devices into capabilities, but only for `[inspector] pci_device_alias` entries. UnderStack sets none, so it does nothing by default; `pci-device-capabilities` does this job. |
 | 6 | `accelerators` | Ironic | Sets `properties.accelerators` from the PCI devices Ironic's known-accelerators list matches. |
@@ -162,8 +162,9 @@ validate-interfaces,ports,port-bios-name,architecture,pci-devices,accelerators,r
 
 Why this order:
 
-- `validate-interfaces`, `ports` and `port-bios-name` must come in that order:
-  each depends on the one before it.
+- `validate-interfaces`, `ports` and `understack-ports` must come in that
+  order: `ports` depends on `validate-interfaces`, and `understack-ports` on
+  both.
 - The hooks from `architecture` on don't depend on each other or on the
   ports, so their order among themselves doesn't matter. They follow the port
   hooks so that the ports are created and named even when a later hook fails
@@ -173,31 +174,30 @@ Why this order:
 ### Agent (`[inspector] hooks`)
 
 Used by the `agent` inspect interface. These run when the server boots the
-Ironic Python Agent (IPA). Agent inspection runs after redfish inspection
-mainly to collect LLDP (`extra_kernel_params: ipa-collect-lldp=1`), which
-gives the switch names redfish doesn't.
+Ironic Python Agent (IPA). Agent inspection no longer updates ports:
+`understack-ports` does that from the LLDP data redfish inspection collects.
+Agent and redfish inspection store their data in the same place on the node,
+so each overwrites the other's, and the two have different structures.
 
 ```text
-ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp,update-baremetal-port,chassis_model
+ramdisk-error,validate-interfaces,architecture,pci-devices,parse-lldp,chassis_model
 ```
 
 | Order | Hook | Source | Why it's enabled |
 |-------|------|--------|------------------|
 | 1 | `ramdisk-error` | Ironic | Fails inspection if IPA reported an error. It acts in the preprocess step, so its position doesn't matter. |
-| 2 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data. `update-baremetal-port` depends on it. |
+| 2 | `validate-interfaces` | Ironic | Builds the interface lists in the plugin data. |
 | 3 | `architecture` | Ironic | Sets `properties.cpu_arch`, as in the redfish list. |
 | 4 | `pci-devices` | Ironic | Does nothing by default, as in the redfish list. |
-| 5 | `parse-lldp` | Ironic | Decodes IPA's raw LLDP TLVs into `plugin_data['parsed_lldp']`, including the switch system name. `update-baremetal-port` depends on it. |
-| 6 | `update-baremetal-port` | UnderStack | Sets each port's `local_link_connection`, `physical_network`, `category` and `pxe_enabled` from LLDP, and the `CUSTOM_<GROUP>_SWITCH` traits. If any parsed LLDP data exists, ports missing from it have those port attributes cleared. With no parsed LLDP data, ports and traits are left untouched. |
-| 7 | `chassis_model` | UnderStack | Sets the chassis trait, as in the redfish list. |
+| 5 | `parse-lldp` | Ironic | Decodes IPA's raw LLDP TLVs into `plugin_data['parsed_lldp']`, including the switch system name. No UnderStack hook uses it now. |
+| 6 | `chassis_model` | UnderStack | Sets the chassis trait, as in the redfish list. |
 
 Why this order:
 
-- `validate-interfaces` and `parse-lldp` must come before
-  `update-baremetal-port`, which depends on both.
-- There's no `ports` hook: the ports already exist from redfish inspection,
-  and agent inspection only updates them. There's no `resource-class` either,
-  since redfish inspection sets it.
+- No hook in this list depends on another, so their order doesn't matter.
+- There's no `ports` or `understack-ports` hook: the ports come from redfish
+  inspection, and agent inspection leaves them alone. There's no
+  `resource-class` either, since redfish inspection sets it.
 
 ### Cisco NX-OS (`[cisco_nxos] inspection_hooks`)
 
