@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -115,6 +116,65 @@ var _ = Describe("Nautobot Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
 			// Example: If you expect a certain status condition after reconciliation, verify it here.
+		})
+
+		It("should clear failure gauge series when the CR is disabled", func() {
+			syncItemFailuresGauge.Reset()
+			cr := &syncv1alpha1.Nautobot{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+			cr.Spec.IsEnabled = false
+			Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+
+			setSyncItemFailuresGauge(resourceName, "vlan", 2)
+			setSyncItemFailuresGauge("other-cr", "vlan", 5)
+
+			r := &NautobotReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(testutil.ToFloat64(syncItemFailuresGauge.WithLabelValues("other-cr", "vlan"))).To(Equal(5.0))
+			Expect(testutil.CollectAndCount(syncItemFailuresGauge)).To(Equal(1))
+			syncItemFailuresGauge.Reset()
+		})
+
+		It("should clear the failure count of a resource that is no longer configured", func() {
+			syncItemFailuresGauge.Reset()
+			DeferCleanup(syncItemFailuresGauge.Reset)
+
+			// vlan had failing items while it was configured. The CR no longer
+			// references any vlan ConfigMap, and every resource is up to date
+			// (hash matches, interval not elapsed), so vlan is never synced
+			// again to clear its own count.
+			cr := &syncv1alpha1.Nautobot{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+			for _, res := range (&NautobotReconciler{}).resourceConfigs(cr) {
+				cr.SetSyncHash(res.name, computeHash(map[string]string{}))
+			}
+			cr.Status.LastSyncedAt = metav1.Now()
+			cr.SetSyncItemFailures("vlan", 3)
+			Expect(k8sClient.Status().Update(ctx, cr)).To(Succeed())
+			setSyncItemFailuresGauge(resourceName, "vlan", 3)
+
+			r := &NautobotReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(k8sClient.Get(ctx, typeNamespacedName, cr)).To(Succeed())
+			Expect(cr.Status.Message).To(Equal("No changes detected"))
+			Expect(cr.Status.SyncItemFailures).NotTo(HaveKey("vlan"))
+			Expect(testutil.CollectAndCount(syncItemFailuresGauge)).To(Equal(0))
+		})
+
+		It("should clear failure gauge series when the CR no longer exists", func() {
+			syncItemFailuresGauge.Reset()
+			setSyncItemFailuresGauge("gone-cr", "device", 3)
+
+			r := &NautobotReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: "gone-cr", Namespace: "default"},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(testutil.CollectAndCount(syncItemFailuresGauge)).To(Equal(0))
 		})
 	})
 })
