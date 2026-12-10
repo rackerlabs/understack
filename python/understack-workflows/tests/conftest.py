@@ -9,6 +9,29 @@ from understack_workflows.nautobot import Nautobot
 
 
 @pytest.fixture(autouse=True)
+def _no_real_openstack(monkeypatch):
+    """Fail any test that would talk to a real OpenStack cloud.
+
+    Developers' shells often have cloud credentials (OS_CLOUD, clouds.yaml),
+    and authenticating can open a browser for single sign-on, so an unmocked
+    client call would reach a live API. Every client we build reads
+    clouds.yaml through _get_os_cloud_region, and every API request goes
+    through a keystoneauth Session, so refuse both. Tests that need a client
+    mock it (e.g. get_ironic_client or IronicClient), which bypasses these.
+    """
+
+    def refuse(*args, **kwargs):
+        raise AssertionError(
+            "test tried to use a real OpenStack cloud; mock the client instead"
+        )
+
+    monkeypatch.setattr(
+        "understack_workflows.openstack.client._get_os_cloud_region", refuse
+    )
+    monkeypatch.setattr("keystoneauth1.session.Session.request", refuse)
+
+
+@pytest.fixture(autouse=True)
 def _set_nautobot_url_env(monkeypatch):
     """Set NAUTOBOT_URL environment variable for all tests.
 
