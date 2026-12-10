@@ -1,0 +1,27 @@
+name: OIDC certificate refresh tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "components/ironic/refresh-oidc-cert.py"
+      - "components/ironic/tests/**"
+      - ".github/workflows/oidc-cert-refresh-test.yaml"
+  pull_request:
+    paths:
+      - "components/ironic/refresh-oidc-cert.py"
+      - "components/ironic/tests/**"
+      - ".github/workflows/oidc-cert-refresh-test.yaml"
+  workflow_dispatch:
+  merge_group:
+    types: [checks_requested]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - run: python -m unittest discover -s components/ironic/tests -v

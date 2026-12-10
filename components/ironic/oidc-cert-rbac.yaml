@@ -1,7 +1,7 @@
 ---
 # Allows the ironic-conductor init container and the oidc-cert-refresh CronJob
 # to create and update the ironic-oidc-https-cert ConfigMap that holds the
-# current dex TLS certificate pushed to iDRAC by set_oidc_config.
+# current Dex issuing CA certificate pushed to iDRAC by set_oidc_config.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
