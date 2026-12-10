@@ -99,7 +99,7 @@ def test_with_valid_network_port(mocker, caplog):
     assert mock_port.local_link_connection == {
         "port_id": "Ethernet1/18",
         "switch_id": "88:5a:92:ec:54:59",
-        "switch_info": "f20-3-1.iad3.rackspace.net",
+        "switch_info": "f20-3-1.iad3",
     }
     assert mock_port.physical_network == "f20-3-network"
     assert mock_port.category == "network"
@@ -143,7 +143,7 @@ def test_with_valid_storage_port(mocker, caplog):
     assert mock_port.local_link_connection == {
         "port_id": "Ethernet1/18",
         "switch_id": "88:5a:92:ec:54:59",
-        "switch_info": "f20-3-1f.iad3.rackspace.net",
+        "switch_info": "f20-3-1f.iad3",
     }
     # Storage-client physnets are preserved (previously nulled).
     assert mock_port.physical_network == "f20-3-storage"
@@ -235,7 +235,7 @@ def test_secondary_network_port_has_pxe_disabled(mocker, caplog):
     assert mock_port.local_link_connection == {
         "port_id": "Ethernet1/18",
         "switch_id": "88:5a:92:ec:54:59",
-        "switch_info": "f20-3-2.iad3.rackspace.net",
+        "switch_info": "f20-3-2.iad3",
     }
     assert mock_port.physical_network == "f20-3-network"
     assert mock_port.category == "network"
