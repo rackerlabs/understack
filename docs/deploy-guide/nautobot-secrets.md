@@ -108,7 +108,7 @@ charts/argocd-understack/templates/application-nautobot-api-tokens.yaml
 ```yaml
 image:
   repository: ghcr.io/nautobot/nautobot
-  tag: "3.0.7"
+  tag: "3.3.0"
   pullPolicy: IfNotPresent
 
 serviceAccountName: nautobot

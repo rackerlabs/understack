@@ -26,6 +26,8 @@ nautobot_permissions_permissions:
       - view
     object_types:
       - dcim.cable
+      - dcim.cabletocabletermination
+      - dcim.cabletype
       - dcim.device
       - dcim.deviceredundancygroup
       - dcim.devicetype
@@ -60,6 +62,7 @@ nautobot_permissions_permissions:
       - extras.status
       - extras.tag
       - ipam.ipaddress
+      - ipam.ipaddressrange
       - ipam.ipaddresstointerface
       - ipam.namespace
       - ipam.prefix
