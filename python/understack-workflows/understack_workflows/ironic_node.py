@@ -243,6 +243,48 @@ def get_node_inventory(node: Node) -> dict:
     return IronicClient().get_node_inventory(node.uuid)
 
 
+def power_on_parked(node: Node) -> bool:
+    """Power on the node through Ironic, booting once into BIOS setup.
+
+    The NICs only bring their links up, and so only learn LLDP neighbours,
+    while the server is powered. Parking it in BIOS setup stops it booting an
+    old OS from disk or network-booting something else while we wait.
+
+    This goes through Ironic, not the BMC: Ironic's power sync (with
+    force_power_state_during_sync, the default) would otherwise switch the
+    server back off to match the power state it has recorded.
+
+    Returns whether the node was powered on (False if it already was on).
+    """
+    client = IronicClient().client
+    current = refresh(node, fields=["power_state"])
+    if current.power_state == "power on":
+        return False
+    logger.info("[node:%s] Powering on into BIOS setup to bring up LLDP", node.uuid)
+    client.node.set_boot_device(node.uuid, "bios", persistent=False)
+    client.node.set_power_state(node.uuid, "on")
+    return True
+
+
+def lldp_connected_interface_names(inventory: dict) -> list[str]:
+    """Names of the inventory interfaces that have an LLDP switch neighbour.
+
+    Takes the inventory data that redfish inspection stored. Entries in
+    parsed_lldp that are not node interfaces, such as the BMC's own port
+    (iDRAC.Embedded.1), are not counted.
+    """
+    interfaces = [
+        NodeInterface(
+            name=iface["name"],
+            mac_address=iface["mac_address"],
+            speed_mbps=iface.get("speed_mbps", 0),
+        )
+        for iface in inventory.get("inventory", {}).get("interfaces", [])
+    ]
+    parsed_lldp = inventory.get("plugin_data", {}).get("parsed_lldp") or {}
+    return [i.name for i in get_lldp_connected_interfaces(interfaces, parsed_lldp)]
+
+
 def get_node_interfaces(node: Node) -> list[NodeInterface]:
     """Return interfaces from the inventory populated by OOB inspection."""
     inventory_data = get_node_inventory(node)
