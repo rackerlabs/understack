@@ -15,6 +15,7 @@ from openstack_sync.hooks.framework.contracts import SyncResource
 from openstack_sync.hooks.framework.pruning import PruneResult
 from openstack_sync.hooks.framework.resources import _resource_key
 from openstack_sync.hooks.framework.resources import group_by_credentials
+from openstack_sync.hooks.framework.status import progressing_message
 from openstack_sync.hooks.framework.status import synced_message
 from openstack_sync.plugins.common import ConfigError
 
@@ -147,6 +148,22 @@ def run_sync(
                     resource.display_name,
                     "; ".join(result.notes),
                 )
+            if result.in_progress:
+                LOG.info(
+                    "%s %s is still converging: %s",
+                    noun.capitalize(),
+                    resource.display_name,
+                    result.in_progress,
+                )
+                patch_status(
+                    plugin,
+                    resource,
+                    "Progressing",
+                    progressing_message(noun, result.in_progress, result.notes),
+                    extra_status=result.extra_status,
+                    reason="Progressing",
+                )
+                continue
             patch_status(
                 plugin,
                 resource,

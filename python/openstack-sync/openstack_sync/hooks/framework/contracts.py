@@ -155,14 +155,24 @@ class ReconcileResult:
     """Outcome of one CR's reconcile.
 
     ``notes`` are folded into the status message. ``extra_status`` is merged
-    into the CR's status subresource verbatim, alongside the framework's own
-    ``syncStatus``/``message``/``conditions`` fields -- the framework never
-    inspects or validates its contents, so only the plugin and its CRD's
-    status schema give it meaning.
+    into the CR's status subresource alongside the framework's own
+    ``syncStatus``/``message``/``conditions`` fields. The framework compares
+    its keys against the current status to skip no-op writes, but gives the
+    values no meaning; only the plugin and its CRD's status schema do.
+
+    ``in_progress`` is for a resource OpenStack is still converging
+    asynchronously, such as an image import that finishes after the hook
+    exits. When set, it says what the resource is waiting on, and the CR is
+    reported ``Progressing`` (``Ready=False``, reason ``Progressing``) rather
+    than ``Synced``. That is not a failure, so prune still runs. A
+    ``Progressing`` CR is not skipped as already current, so a later event or
+    the periodic resync reconciles it again until it settles. Its CRD must list
+    ``Progressing`` in the ``status.syncStatus`` enum.
     """
 
     notes: list[str] = field(default_factory=list)
     extra_status: dict[str, Any] | None = None
+    in_progress: str | None = None
 
 
 class CleanupPolicy(Enum):

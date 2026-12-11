@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "$id": "https://rackerlabs.github.io/understack/schema/openstack-sync/glance-image.schema.json",
+  "title": "OpenStack Sync Glance Image Spec",
+  "description": "Schema for Glance image spec data consumed by openstack-sync. When attached to a GlanceImage custom resource, only spec is constrained.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/glanceImageSpec"
+    },
+    {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "spec": {
+          "$ref": "#/definitions/glanceImageSpec"
+        }
+      },
+      "required": [
+        "spec"
+      ]
+    }
+  ],
+  "definitions": {
+    "glanceImageSpec": {
+      "description": "Glance image data stored under spec.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cloudCredentialsRef",
+        "id",
+        "name",
+        "visibility",
+        "content"
+      ],
+      "properties": {
+        "cloudCredentialsRef": {
+          "description": "Reference to a Kubernetes Secret containing the OpenStack clouds.yaml.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "secretName",
+            "cloudName"
+          ],
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253
+            },
+            "cloudName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        },
+        "id": {
+          "description": "Glance image ID, the same at every site. Immutable, and never reusable once Glance has held it.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "name": {
+          "description": "Image name users see.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "lifecycle": {
+          "description": "active: listed and usable. deprecated: listed and usable, marked understack_lifecycle=deprecated. hidden: unlisted (os_hidden) but bootable by ID. retired: hidden and deactivated.",
+          "type": "string",
+          "enum": [
+            "active",
+            "deprecated",
+            "hidden",
+            "retired"
+          ],
+          "default": "active"
+        },
+        "visibility": {
+          "description": "Glance visibility once the data is verified; private until then.",
+          "type": "string",
+          "enum": [
+            "public",
+            "private",
+            "shared",
+            "community"
+          ]
+        },
+        "protected": {
+          "type": "boolean",
+          "default": false
+        },
+        "min_disk": {
+          "description": "Minimum disk in GB.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "min_ram": {
+          "description": "Minimum RAM in MB.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "properties": {
+          "description": "Custom image properties. Core image field names and the os_glance_ and understack_ prefixes are reserved.",
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^(?!(checksum|container_format|created_at|direct_url|disk_format|file|id|locations|min_disk|min_ram|name|os_hash_algo|os_hash_value|os_hidden|owner|protected|schema|self|size|status|stores|tags|updated_at|virtual_size|visibility)$)(?!os_glance_)(?!understack_).{1,255}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 65535
+          }
+        },
+        "content": {
+          "description": "Image data: formats, source and expected hash. Immutable.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "disk_format",
+            "hash",
+            "source"
+          ],
+          "properties": {
+            "disk_format": {
+              "type": "string",
+              "enum": [
+                "ami",
+                "ari",
+                "aki",
+                "vhd",
+                "vhdx",
+                "vmdk",
+                "raw",
+                "qcow2",
+                "vdi",
+                "ploop",
+                "iso"
+              ]
+            },
+            "container_format": {
+              "type": "string",
+              "enum": [
+                "ami",
+                "ari",
+                "aki",
+                "bare",
+                "ovf",
+                "ova",
+                "docker",
+                "compressed"
+              ],
+              "default": "bare"
+            },
+            "hash": {
+              "description": "Hash the stored image data must have. A web-download source needs sha512.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "algorithm",
+                "value"
+              ],
+              "properties": {
+                "algorithm": {
+                  "type": "string",
+                  "enum": [
+                    "sha512"
+                  ]
+                },
+                "value": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{128}$"
+                }
+              }
+            },
+            "source": {
+              "description": "Where the data comes from. type names the source; the field of the same name holds its settings.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "web-download"
+                  ]
+                },
+                "web_download": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "description": "Pinned, versioned http(s) URL reachable from the Glance API pods.",
+                      "type": "string",
+                      "maxLength": 2048,
+                      "pattern": "^https?://"
+                    }
+                  }
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "web-download"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "web_download"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
