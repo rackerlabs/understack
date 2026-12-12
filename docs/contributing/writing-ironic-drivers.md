@@ -93,7 +93,7 @@ its `pyproject.toml`:
 | --- | --- | --- |
 | `ironic.hardware.types` | New hardware type | `netdev` |
 | `ironic.hardware.interfaces.inspect` | New `inspect` interface implementation | `redfish-understack`, `idrac-redfish-understack` |
-| `ironic.inspection.hooks` | Post-processing step for inspection data | `resource-class`, `update-baremetal-port`, `port-bios-name`, `node-name-check`, `chassis_model` |
+| `ironic.inspection.hooks` | Post-processing step for inspection data | `resource-class`, `update-baremetal-port`, `port-bios-name`, `node-name-check`, `chassis_model`, `node_name`, `lldp-switch-name` |
 | `ironic.api.middleware` | WSGI middleware on the Ironic API | `portgroup-name-validation` |
 | `ironic.console.container` | Alternate console container backend | `kubernetes` |
 

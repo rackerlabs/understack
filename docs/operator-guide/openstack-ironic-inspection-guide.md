@@ -38,10 +38,12 @@ graph TD
 
     G --> H[resource-class hook]
     G --> I[port-bios-name hook]
+    G --> S[lldp-switch-name hook]
     G --> J[update-baremetal-port hook]
     G --> K[chassis_model hook]
 
     H --> M[Set resource_class]
+    S --> O
     I --> N[Set port names & PXE flags]
     J --> O[Populate switch connections]
     K --> P[Add chassis trait]
@@ -84,6 +86,7 @@ default list, its order and why each hook is enabled):
 | `validate-interfaces` | Validates discovered network interfaces |
 | `ports` | Creates Ironic port objects from Redfish ethernet interfaces |
 | `port-bios-name` | Sets port name and `extra.bios_name` from Redfish interface identity (e.g., "NIC.Integrated.1-1") |
+| `lldp-switch-name` | Names each port's switch by looking its LLDP chassis ID up against the switch nodes, and sets the port's `local_link_connection` |
 | `architecture` | Detects CPU architecture (x86_64, aarch64) |
 | `pci-devices` | Counts `[inspector] pci_device_alias` PCI devices into capabilities (none configured by default) |
 | `accelerators` | Sets `properties.accelerators` from known accelerator PCI devices |
@@ -174,6 +177,87 @@ The `port-bios-name` hook sets port naming and PXE boot configuration based on R
    sets `pxe_enabled=True`, `physical_network=enrol` and a placeholder
    `local_link_connection` (`switch_info: "None"`), so Neutron can bind the
    provisioning port and the node can boot the agent
+
+### LLDP Switch Name Hook
+
+The `lldp-switch-name` hook gives ports a `local_link_connection` from Redfish
+inspection alone, without booting the agent. The LLDP data a BMC reports (Dell
+`DellSwitchConnections` on iDRAC9, or the standard Redfish `LLDPReceive`)
+carries the switch's chassis ID and port ID but usually not its system name,
+so the hook works out the switch from its chassis ID.
+
+**What it does:**
+
+1. Reads the switch nodes (driver `cisco_nxos`) once, in one query, and maps
+   each one's `properties['chassis_mac']` to its node name. Both come from
+   inspecting the switch: an inspection rule records the MAC (see below)
+   and the [`node_name`](#node-name-hook) hook names the node after the
+   switch's hostname. A MAC that more than one switch node claims is
+   ignored and logged.
+2. For each interface in `plugin_data['parsed_lldp']`, uses the
+   `switch_system_name` if the LLDP data has one, or else the switch node
+   whose MAC is the chassis ID. The switch nodes are only read if some
+   interface needs them.
+3. Lower-cases the name, appends `[ironic_understack] switch_name_suffix`
+   (empty by default) and stores it as the interface's `switch_system_name`
+   in the inspection data.
+4. Sets `local_link_connection` on the port with the interface's MAC:
+
+   ```json
+   {
+     "port_id": "Ethernet1/8",
+     "switch_id": "c4:7e:e0:e4:10:7f",
+     "switch_info": "f20-2-1.iad3"
+   }
+   ```
+
+Ports whose switch can't be found (no switch node with that MAC yet), or that
+have no LLDP data, keep their `local_link_connection`, and a warning is
+logged. The hook does not set `physical_network`, `category`, `pxe_enabled`
+or traits; those still come from `update-baremetal-port` during agent
+inspection.
+
+The switches must be enrolled as `cisco_nxos` nodes and inspected before the
+servers connected to them. They must also send their switch MAC as the LLDP
+chassis ID (`lldp chassis-id switch`), not each interface's MAC.
+
+UnderStack ships no hook that records the switch's MAC, so a site copies
+the inventory's `chassis.mac_address` into `properties['chassis_mac']` with
+an inspection rule. These rules do it, and remove the property if a later
+inspection no longer reports a MAC:
+
+```yaml
+- description: Record a switch's chassis MAC in its node properties
+  phase: main
+  conditions:
+    - op: "!is-empty"
+      args:
+        value: "{inventory[chassis][mac_address]}"
+  actions:
+    - op: "set-attribute"
+      args:
+        path: "properties/chassis_mac"
+        value: "{inventory[chassis][mac_address]}"
+- description: Remove a chassis MAC the switch no longer reports
+  phase: main
+  conditions:
+    - op: "is-empty"
+      args:
+        value: "{inventory[chassis][mac_address]}"
+    - op: "!is-empty"
+      args:
+        value: "{node.properties[chassis_mac]}"
+  actions:
+    - op: "del-attribute"
+      args:
+        path: "properties/chassis_mac"
+```
+
+The hook lower-cases the stored MAC before matching, so the rule can copy it
+as the switch reports it.
+
+See [Inspection Hooks](../design-guide/ironic.md#inspection-hooks) for where
+it runs in the redfish list and why.
 
 ### Update Baremetal Port Hook
 
@@ -276,6 +360,17 @@ It isn't enabled in any of the default hook lists.
 
 **Use case**: This hook detects hardware replacements. If a server's motherboard is replaced (changing the serial number), the hook will fail inspection, alerting operators that the node identity has changed and requires review.
 
+### Node Name Hook
+
+The `node_name` hook names a node after the hostname the device reports. For
+the `cisco_nxos` driver, the node is renamed to the inventory's
+`chassis.hostname` (for example `f20-2-1.iad3`); for every other driver it does
+nothing, since servers are named from their manufacturer and serial (see
+`node-name-check`). If the hostname is missing, isn't a valid node name, or
+another node already has it, the hook logs this and the node keeps its name.
+`lldp-switch-name` names a server port's switch after the switch's node, so
+this is how the switch hostname reaches the server's ports.
+
 ### Hook Execution Order
 
 Hooks run in the order their list gives, one list per inspect interface. See
@@ -321,7 +416,7 @@ Inspection hooks are configured in the Ironic configuration. Key settings in `ir
 | `device_types_dir` | `/var/lib/understack/device-types` | Directory containing device type YAML definitions |
 | `switch_name_vlan_group_mapping` | See VLAN table above | Maps switch suffixes to VLAN group names |
 | `pci_device_capabilities` | `{}` | Maps PCI device IDs (`vendor:product`) to capability names for `pci-device-capabilities` |
-| `switch_name_suffix` | `""` | Domain suffix (e.g. `.example.net`) appended to a switch name, when it doesn't already end in it, before it's stored as a port's `switch_info` by `update-baremetal-port`. Empty stores names as found, lower-cased |
+| `switch_name_suffix` | `""` | Domain suffix (e.g. `.example.net`) appended to a switch name, when it doesn't already end in it, before it's stored as a port's `switch_info`; used by `update-baremetal-port` and `lldp-switch-name`. Empty stores names as found, lower-cased |
 
 ---
 
@@ -441,8 +536,14 @@ If a node's `resource_class` is not set after inspection:
 If ports don't have `local_link_connection` data:
 
 1. **Verify LLDP is enabled**: Switches must be configured to send LLDP frames
-2. **Check IPA inspection**: Agent inspection must complete successfully for LLDP data
-3. **Verify switch naming**: Switch hostnames must follow the expected naming convention for VLAN group mapping
+2. **Check the switch is known** (Redfish inspection): `lldp-switch-name` logs
+   `no cisco_nxos switch node has chassis_mac <mac>` when no switch node has the
+   chassis ID the server's BMC reports. Enroll and inspect the switch as a
+   `cisco_nxos` node, then check `openstack baremetal node show <switch> -f
+   value -c properties` has a `chassis_mac` equal to the port's
+   `switch_chassis_id` in the server's inspection data
+3. **Check IPA inspection**: Agent inspection must complete successfully for LLDP data
+4. **Verify switch naming**: Switch hostnames must follow the expected naming convention for VLAN group mapping
 
 ### Node Name Check Failures
 
