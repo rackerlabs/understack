@@ -103,6 +103,14 @@ _netdev_reconcile_opts = [
             "region before letting it act."
         ),
     ),
+    cfg.BoolOpt(
+        "wiring_check",
+        default=True,
+        help=(
+            "Log a warning when a Palo Alto router's ports and trunk subports "
+            "disagree on two passes in a row. Read-only."
+        ),
+    ),
 ]
 
 

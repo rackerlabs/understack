@@ -4,6 +4,7 @@ Registration tests use Neutron's maintenance discovery. Reconciliation tests
 inject the client and lock state to isolate the scan logic.
 """
 
+import typing
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,9 @@ from oslo_config import fixture as config_fixture
 
 from neutron_understack import config as understack_config
 from neutron_understack import ironic
+from neutron_understack.l3_router.palo_alto_wiring import DriftProblem
+from neutron_understack.l3_router.palo_alto_wiring import WiringDrift
+from neutron_understack.maintenance import _DRIFT_WARNINGS
 from neutron_understack.maintenance import RECONCILE_SPACING
 from neutron_understack.maintenance import NetdevRouterMaintenancePeriodics
 
@@ -51,7 +55,8 @@ class TestClientInitialization:
 
         constructor.assert_not_called()
         assert [callback for callback, _, _ in worker._callables] == [
-            uninitialized_periodics.reconcile_netdev_routers
+            uninitialized_periodics.check_palo_alto_wiring,
+            uninitialized_periodics.reconcile_netdev_routers,
         ]
         if not enabled:
             uninitialized_periodics.reconcile_netdev_routers()
@@ -92,6 +97,9 @@ def _periodics(mocker, nodes=(), live_router_ids=()):
     """Build a reconciler with Ironic and the Neutron router table mocked."""
     obj = NetdevRouterMaintenancePeriodics.__new__(NetdevRouterMaintenancePeriodics)
     obj._orphans_seen = set()
+    obj._drift_seen = set()
+    obj._wiring = mocker.Mock()
+    obj._wiring.wiring_drift.return_value = []
     obj._idl = mocker.Mock(has_lock=True)
     obj._ironic_ref = mocker.Mock()
     obj._ironic_ref.panos_reconcile_nodes.return_value = list(nodes)
@@ -342,6 +350,65 @@ class TestConfigGates:
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
+
+
+_DRIFT = WiringDrift("r1", "primary", "intf-1", "unwired")
+
+
+class TestWiringCheck:
+    def test_every_drift_problem_has_a_warning(self):
+        # A missing message would silently fail every pass.
+        assert set(_DRIFT_WARNINGS) == set(typing.get_args(DriftProblem))
+
+    def test_drift_is_warned_only_on_the_second_pass(self, mocker, reconcile_conf):
+        # One sighting can be an attach or removal still in progress.
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._wiring.wiring_drift.return_value = [_DRIFT]
+        log = mocker.patch("neutron_understack.maintenance.LOG")
+
+        obj._check_wiring_once()
+        log.warning.assert_not_called()
+
+        obj._check_wiring_once()
+        log.warning.assert_called_once()
+        assert "intf-1" in log.warning.call_args.args
+
+    def test_both_units_of_a_live_routers_pair_are_checked(
+        self, mocker, reconcile_conf
+    ):
+        primary = _node(mocker, "n1", "r1")
+        secondary = _node(mocker, "n2", None, extra={"understack_router_id": "r1"})
+        orphan = _node(mocker, "n3", "gone")
+        obj = _periodics(
+            mocker, nodes=[primary, secondary, orphan], live_router_ids=["r1"]
+        )
+
+        obj._check_wiring_once()
+
+        obj._wiring.wiring_drift.assert_called_once_with("r1", True)
+
+    def test_a_primary_without_its_secondary_is_still_checked_as_ha(
+        self, mocker, reconcile_conf
+    ):
+        # The secondary is not listed (maintenance or lost label).
+        primary = Node(id="n1", instance_id="r1", extra={}, traits=["CUSTOM_PRIMARY"])
+        obj = _periodics(mocker, nodes=[primary], live_router_ids=["r1"])
+
+        obj._check_wiring_once()
+
+        obj._wiring.wiring_drift.assert_called_once_with("r1", True)
+
+    def test_disabled_reads_nothing(self, mocker, reconcile_conf):
+        reconcile_conf.config(group="netdev_router_reconcile", wiring_check=False)
+        obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
+        obj._drift_seen = {_DRIFT}
+
+        obj.check_palo_alto_wiring()
+
+        obj._ironic_ref.panos_reconcile_nodes.assert_not_called()
+        assert obj._drift_seen == set()
 
 
 class TestHaPairRelease:

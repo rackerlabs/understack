@@ -5,7 +5,7 @@ router-row insert and a release can fail after the row is gone. Either way a
 node is left stamped with a router that does not exist. No synchronous callback
 closes that window, so this periodic sweeps it up.
 
-Reconciles Ironic nodes only; gateway/subnet wiring is out of scope.
+Reconciles Ironic nodes; Palo Alto wiring is only checked, never repaired.
 """
 
 # Recheck has_lock_periodic and MAINTENANCE_NB_IDL_LOCK_NAME on every Neutron
@@ -19,8 +19,27 @@ from oslo_log import log as logging
 
 from neutron_understack import config
 from neutron_understack.ironic import IronicClient
+from neutron_understack.ironic import is_ha_primary
+from neutron_understack.l3_router.palo_alto_wiring import PaloAltoWiring
+from neutron_understack.l3_router.palo_alto_wiring import WiringDrift
 
 LOG = logging.getLogger(__name__)
+
+_DRIFT_WARNINGS = {
+    "unwired": (
+        "Palo Alto router %s, %s unit: router port %s is missing from its trunk; "
+        "retry the removal or re-add the interface"
+    ),
+    "stale": (
+        "Palo Alto router %s, %s unit: trunk carries port %s, not a router port; "
+        "remove that subport by hand"
+    ),
+    "mismatch": (
+        "Palo Alto router %s, %s unit: port %s is linked but device_id differs; "
+        "check it by hand"
+    ),
+}
+
 # Two sightings one interval apart must outlast a router create: between
 # stamping the primary and inserting the router row, an HA create waits on
 # Ironic up to three times (primary adopt, secondary manage, secondary adopt).
@@ -40,6 +59,8 @@ class NetdevRouterMaintenancePeriodics:
         # (node_id, router_id) pairs seen orphaned last pass. See
         # _reconcile_once for why both halves of the key matter.
         self._orphans_seen: set[tuple[str, str]] = set()
+        self._drift_seen: set[WiringDrift] = set()
+        self._wiring = PaloAltoWiring(self._ironic)
         # Take the maintenance lock so exactly one neutron-server runs these
         # periodics.
         self._idl = ovn_client._nb_idl.idl
@@ -143,6 +164,47 @@ class NetdevRouterMaintenancePeriodics:
                 )
                 continue
             self._release_orphan(node_id, router_id)
+
+    @maintenance.has_lock_periodic(spacing=RECONCILE_SPACING, run_immediately=False)
+    def check_palo_alto_wiring(self):
+        if not cfg.CONF.netdev_router_reconcile.wiring_check:
+            self._drift_seen.clear()
+            return
+        try:
+            self._check_wiring_once()
+        except Exception:
+            self._drift_seen.clear()
+            LOG.exception("Palo Alto wiring check failed")
+
+    def _check_wiring_once(self):
+        """Warn on drift seen twice in a row; once may be a request in progress."""
+        context = n_context.get_admin_context()
+        drift_now = set()
+        for router_id, ha in self._claimed_routers().items():
+            if not l3_obj.Router.objects_exist(context, id=router_id):
+                continue  # orphan: the reconciler's job
+            try:
+                drift_now.update(self._wiring.wiring_drift(router_id, ha))
+            except Exception:
+                LOG.exception("Could not check Palo Alto router %s wiring", router_id)
+        for drift in sorted(drift_now & self._drift_seen):
+            LOG.warning(
+                _DRIFT_WARNINGS[drift.problem],
+                drift.router_id,
+                drift.member,
+                drift.port_id,
+            )
+        self._drift_seen = drift_now
+
+    def _claimed_routers(self) -> dict[str, bool]:
+        """Map each claimed router to whether it is an HA pair."""
+        routers: dict[str, bool] = {}
+        for node in self._ironic().panos_reconcile_nodes():
+            router_id = IronicClient.router_id_for_release(node)
+            if router_id:
+                ha = IronicClient.holds_router_label(node) or is_ha_primary(node)
+                routers[router_id] = routers.get(router_id, False) or ha
+        return routers
 
     def _release_orphan(self, node_id: str, router_id: str) -> None:
         """Return one orphaned node to the available pool.

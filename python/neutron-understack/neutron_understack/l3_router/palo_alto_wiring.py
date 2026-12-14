@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from neutron.extensions import tagging
+from neutron.objects import router as l3_obj
 from neutron_lib import constants as const
 from neutron_lib import context as n_context
 from neutron_lib import exceptions as n_exc
@@ -62,6 +63,9 @@ LABEL_SIDES: dict[PortLabel, Side] = {"gateway": "outside", "interface": "inside
 # the primary's on the same VLAN tags, so traffic reaches whichever is active.
 Member = Literal["primary", "secondary"]
 
+# unwired: missing from its trunk; stale: not a router port; mismatch: device_id differs
+DriftProblem = Literal["unwired", "stale", "mismatch"]
+
 
 @dataclass(frozen=True)
 class AttachmentSnapshot:
@@ -85,6 +89,16 @@ class AttachmentSnapshot:
     member: Member = "primary"
     mirror_id: str | None = None
     secondary: "AttachmentSnapshot | None" = None
+
+
+@dataclass(frozen=True, order=True)
+class WiringDrift:
+    """One port on which a unit's trunks and the router's ports disagree."""
+
+    router_id: str
+    member: Member
+    port_id: str
+    problem: DriftProblem
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1032,64 @@ class PaloAltoWiring:
         if port_id is not None:
             self._remove_router_port_subport(trunk, port_id, label)
         self._delete_parent_stack_if_unused(router_id, trunk, member)
+
+    def wiring_drift(self, router_id: str, ha: bool) -> list[WiringDrift]:
+        """Compare the router's ports with its trunk subports. Membership only."""
+        owned, disputed = self._router_ports(router_id)
+        ports = owned | disputed
+        # Owner unclear: reported, not judged.
+        drift = [WiringDrift(router_id, "primary", p, "mismatch") for p in disputed]
+        members: tuple[Member, ...] = ("primary", "secondary") if ha else ("primary",)
+        for member in members:
+            carriers = (
+                {port_id: port_id for port_id in ports}
+                if member == "primary"
+                else self._mirror_ids(router_id, ports)
+            )
+            subports = self._subport_ids(router_id, member)
+            drift += [
+                WiringDrift(router_id, member, port_id, "unwired")
+                for port_id in owned
+                if carriers.get(port_id) not in subports
+            ]
+            drift += [
+                WiringDrift(router_id, member, port_id, "stale")
+                for port_id in subports - set(carriers.values())
+            ]
+        return drift
+
+    def _router_ports(self, router_id: str) -> tuple[set[str], set[str]]:
+        """Return (owned, disputed): disputed ports are linked but device_id differs."""
+        context = self._admin_context()
+        port_ids = [
+            router_port.port_id
+            for router_port in l3_obj.RouterPort.get_objects(
+                context, router_id=router_id
+            )
+        ]
+        if not port_ids:
+            return set(), set()
+        ports = self._core_plugin().get_ports(context, filters={"id": port_ids})
+        owned = {port["id"] for port in ports if port["device_id"] == router_id}
+        return owned, {port["id"] for port in ports} - owned
+
+    def _subport_ids(self, router_id: str, member: Member) -> set[str]:
+        """Return the ports on one unit's trunks."""
+        sides: tuple[Side | None, ...] = (None, "outside", "inside")
+        return {
+            subport["port_id"]
+            for side in sides
+            if (trunk := self._trunk_for_router(router_id, side, member))
+            for subport in trunk.get("sub_ports", [])
+        }
+
+    def _mirror_ids(self, router_id: str, port_ids: set[str]) -> dict[str, str]:
+        """Map each router port to its HA mirror."""
+        return {
+            port_id: mirror_id
+            for port_id in port_ids
+            if (mirror_id := self._mirror_port_id(router_id, port_id))
+        }
 
     def snapshot_attachment(
         self, router_id: str, port_id: str, label: PortLabel
