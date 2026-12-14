@@ -1,5 +1,6 @@
 """Tests for nautobot_device_sync module."""
 
+import logging
 import uuid
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -1476,3 +1477,337 @@ class TestExternalCmdbIdUpdateNautobotDevice:
         # (current_cf.get("external_cmdb_id") returns None, new_value is None)
         assert result is False
         mock_nautobot_device.save.assert_not_called()
+
+
+SWITCH_INVENTORY = {
+    "inventory": {
+        "system_vendor": {
+            "manufacturer": "Cisco Systems, Inc.",
+            "product_name": "C93180YC-FX3",
+            "serial_number": "SWSERIAL01",
+        },
+        "chassis": {"hostname": "leaf-1", "mac_address": "aa:bb:cc:00:10:00"},
+        "components": [
+            {"name": "Power Supply 1", "product_id": "NXA-PAC-650W-PE"},
+            {"name": "Chassis", "product_id": "N9K-C93180YC-FX3"},
+        ],
+        "interfaces": [
+            {"name": "Ethernet1/1", "mac_address": "aa:bb:cc:00:10:01"},
+            {"name": "Ethernet1/2", "mac_address": "aa:bb:cc:00:10:02"},
+            {"name": "Ethernet1/99", "mac_address": "aa:bb:cc:00:10:63"},
+        ],
+    }
+}
+
+
+def _switch_node(node_uuid, properties=None):
+    node = MagicMock()
+    node.uuid = node_uuid
+    node.driver = "cisco_nxos"
+    node.properties = properties if properties is not None else {}
+    return node
+
+
+def _nautobot_interface(device_id, name, mac=None):
+    intf = MagicMock()
+    intf.name = name
+    intf.mac_address = mac
+    intf.device = MagicMock(id=device_id)
+    return intf
+
+
+class TestSwitchSync:
+    """A cisco_nxos node only fills in its existing Nautobot device."""
+
+    @pytest.fixture
+    def node_uuid(self):
+        return str(uuid.uuid4())
+
+    @pytest.fixture
+    def ironic(self, node_uuid):
+        ironic = MagicMock()
+        ironic.get_node.return_value = _switch_node(
+            node_uuid, {"chassis_mac": "aa:bb:cc:00:10:00"}
+        )
+        ironic.get_node_inventory.return_value = SWITCH_INVENTORY
+        ironic.list_ports.return_value = []
+        return ironic
+
+    @pytest.fixture
+    def device_type(self):
+        device_type = MagicMock()
+        device_type.id = "new-type"
+        return device_type
+
+    @pytest.fixture
+    def device(self):
+        device = MagicMock()
+        device.serial = "SWSERIAL01"
+        device.device_type = MagicMock(id="new-type")
+        device.custom_fields = {"chassis_mac_address": "AA:BB:CC:00:10:00"}
+        return device
+
+    @pytest.fixture
+    def interfaces(self, node_uuid):
+        return [
+            _nautobot_interface(node_uuid, "Ethernet1/1"),
+            _nautobot_interface(node_uuid, "Ethernet1/2", "AA:BB:CC:00:10:02"),
+            _nautobot_interface(node_uuid, "mgmt0"),
+        ]
+
+    @pytest.fixture
+    def nautobot(self, device, device_type, interfaces):
+        nautobot = MagicMock()
+        nautobot.dcim.devices.get.return_value = device
+        nautobot.dcim.device_types.filter.return_value = [device_type]
+        nautobot.dcim.interfaces.filter.return_value = interfaces
+        return nautobot
+
+    @pytest.fixture
+    def sync(self, ironic, nautobot, node_uuid):
+        with (
+            patch(
+                "understack_workflows.oslo_event.nautobot_device_sync.IronicClient",
+                return_value=ironic,
+            ),
+            patch(
+                "understack_workflows.oslo_event.nautobot_device_sync."
+                "sync_interfaces_from_data"
+            ) as server_interfaces,
+        ):
+            yield lambda: (
+                sync_device_to_nautobot(node_uuid, nautobot, MagicMock()),
+                server_interfaces,
+            )
+
+    def test_fetch_reads_switch_fields(self, ironic, node_uuid):
+        device_info, _, _, _ = fetch_node_details(
+            node_uuid, ironic, MagicMock(), MagicMock()
+        )
+
+        assert device_info.serial_number == "SWSERIAL01"
+        assert device_info.part_number == "N9K-C93180YC-FX3"
+        assert device_info.custom_fields == {"chassis_mac_address": "AA:BB:CC:00:10:00"}
+        assert device_info.name is None
+        assert device_info.status is None
+
+    def test_chassis_mac_comes_from_the_inventory(self, ironic, node_uuid):
+        ironic.get_node.return_value = _switch_node(
+            node_uuid, {"chassis_mac": "aa:bb:cc:00:99:99"}
+        )
+
+        device_info, _, _, _ = fetch_node_details(
+            node_uuid, ironic, MagicMock(), MagicMock()
+        )
+
+        assert device_info.custom_fields["chassis_mac_address"] == "AA:BB:CC:00:10:00"
+
+    def test_finds_device_by_node_uuid(self, sync, nautobot, node_uuid):
+        result, _ = sync()
+
+        assert result == EXIT_STATUS_SUCCESS
+        nautobot.dcim.devices.get.assert_called_once_with(id=node_uuid)
+        nautobot.dcim.devices.create.assert_not_called()
+
+    def test_unchanged_device_is_not_saved(self, sync, device):
+        sync()
+
+        device.save.assert_not_called()
+
+    def test_updates_serial_and_chassis_mac(self, sync, device):
+        device.serial = "OLDSERIAL"
+        device.custom_fields = {"chassis_mac_address": None, "external_cmdb_id": "x"}
+
+        sync()
+
+        assert device.serial == "SWSERIAL01"
+        assert device.custom_fields == {
+            "chassis_mac_address": "AA:BB:CC:00:10:00",
+            "external_cmdb_id": "x",
+        }
+        device.save.assert_called_once_with()
+
+    def test_device_type_mismatch_is_only_logged(self, sync, nautobot, device, caplog):
+        current = MagicMock(id="old-type")
+        device.device_type = current
+
+        result, _ = sync()
+
+        assert result == EXIT_STATUS_SUCCESS
+        nautobot.dcim.device_types.filter.assert_called_once_with(
+            part_number="N9K-C93180YC-FX3"
+        )
+        assert device.device_type is current
+        device.save.assert_not_called()
+        assert "does not match" in caplog.text
+
+    def test_unknown_part_number_is_not_a_warning(self, sync, nautobot, device, caplog):
+        nautobot.dcim.device_types.filter.return_value = []
+        caplog.set_level(logging.INFO)
+
+        sync()
+
+        assert "matched 0 Nautobot device types" in caplog.text
+        assert not [
+            r
+            for r in caplog.records
+            if r.levelno >= logging.WARNING and "device types" in r.getMessage()
+        ]
+
+    def test_ambiguous_part_number_is_not_reported_as_mismatch(
+        self, sync, nautobot, device, device_type, caplog
+    ):
+        device.device_type = MagicMock(id="old-type")
+        nautobot.dcim.device_types.filter.return_value = [device_type, device_type]
+
+        sync()
+
+        assert "matched 2 Nautobot device types" in caplog.text
+        assert "does not match" not in caplog.text
+
+    def test_leaves_owned_fields_alone(self, sync, device):
+        status, name, role, rack = (
+            device.status,
+            device.name,
+            device.role,
+            device.rack,
+        )
+
+        sync()
+
+        assert (device.status, device.name, device.role, device.rack) == (
+            status,
+            name,
+            role,
+            rack,
+        )
+
+    def test_sets_interface_macs_by_name(self, sync, interfaces):
+        sync()
+
+        eth1, eth2, mgmt0 = interfaces
+        assert eth1.mac_address == "AA:BB:CC:00:10:01"
+        eth1.save.assert_called_once_with()
+        eth2.save.assert_not_called()
+        assert mgmt0.mac_address is None
+        mgmt0.save.assert_not_called()
+
+    def test_peer_switch_interfaces_are_left_alone(
+        self, sync, nautobot, node_uuid, interfaces
+    ):
+        # A virtual chassis master's device filter also returns its peers'
+        # interfaces, and a peer's may come first.
+        peer = _nautobot_interface(str(uuid.uuid4()), "Ethernet1/1")
+        nautobot.dcim.interfaces.filter.return_value = [peer, *interfaces]
+
+        sync()
+
+        assert peer.mac_address is None
+        peer.save.assert_not_called()
+        assert interfaces[0].mac_address == "AA:BB:CC:00:10:01"
+        interfaces[0].save.assert_called_once_with()
+
+    def test_interfaces_skipped_when_not_requested(
+        self, ironic, nautobot, node_uuid, interfaces
+    ):
+        with patch(
+            "understack_workflows.oslo_event.nautobot_device_sync.IronicClient",
+            return_value=ironic,
+        ):
+            result = sync_device_to_nautobot(
+                node_uuid, nautobot, MagicMock(), sync_interfaces=False
+            )
+
+        assert result == EXIT_STATUS_SUCCESS
+        nautobot.dcim.interfaces.filter.assert_not_called()
+
+    def test_null_inventory(self, ironic, nautobot, node_uuid, interfaces):
+        ironic.get_node.return_value = _switch_node(
+            node_uuid, {"chassis_mac": "aa:bb:cc:00:99:99"}
+        )
+        ironic.get_node_inventory.return_value = {"inventory": None}
+
+        device_info, _, _, _ = fetch_node_details(
+            node_uuid, ironic, MagicMock(), MagicMock()
+        )
+
+        assert device_info.serial_number is None
+        assert device_info.custom_fields == {}
+
+    def test_null_inventory_sections(self, ironic, node_uuid):
+        ironic.get_node.return_value = _switch_node(node_uuid)
+        ironic.get_node_inventory.return_value = {
+            "inventory": {"system_vendor": None, "chassis": None, "components": None}
+        }
+
+        device_info, _, _, _ = fetch_node_details(
+            node_uuid, ironic, MagicMock(), MagicMock()
+        )
+
+        assert device_info.serial_number is None
+        assert device_info.part_number is None
+        assert device_info.custom_fields == {}
+
+    def test_never_creates_or_deletes_interfaces(self, sync, nautobot, interfaces):
+        _, server_interfaces = sync()
+
+        server_interfaces.assert_not_called()
+        nautobot.dcim.interfaces.create.assert_not_called()
+        nautobot.dcim.cables.create.assert_not_called()
+        for intf in interfaces:
+            intf.delete.assert_not_called()
+
+    def test_missing_device_is_not_created(self, sync, nautobot):
+        nautobot.dcim.devices.get.return_value = None
+
+        result, _ = sync()
+
+        assert result == EXIT_STATUS_FAILURE
+        nautobot.dcim.devices.create.assert_not_called()
+        nautobot.dcim.devices.delete.assert_not_called()
+
+
+class TestSwitchDelete:
+    @patch(
+        "understack_workflows.oslo_event.nautobot_device_sync.delete_device_from_nautobot"
+    )
+    def test_switch_device_is_not_deleted(self, mock_delete):
+        event_data = {
+            "payload": {
+                "ironic_object.data": {
+                    "uuid": str(uuid.uuid4()),
+                    "driver": "cisco_nxos",
+                }
+            },
+        }
+
+        result = handle_node_delete_event(MagicMock(), MagicMock(), event_data)
+
+        assert result == EXIT_STATUS_SUCCESS
+        mock_delete.assert_not_called()
+
+    @patch(
+        "understack_workflows.oslo_event.nautobot_device_sync.delete_device_from_nautobot"
+    )
+    def test_switch_in_top_level_ironic_object_is_not_deleted(self, mock_delete):
+        event_data = {
+            "ironic_object": {"uuid": str(uuid.uuid4()), "driver": "cisco_nxos"},
+        }
+
+        result = handle_node_delete_event(MagicMock(), MagicMock(), event_data)
+
+        assert result == EXIT_STATUS_SUCCESS
+        mock_delete.assert_not_called()
+
+    @patch(
+        "understack_workflows.oslo_event.nautobot_device_sync.delete_device_from_nautobot",
+        return_value=EXIT_STATUS_SUCCESS,
+    )
+    def test_server_in_top_level_ironic_object_is_deleted(self, mock_delete):
+        node_uuid = str(uuid.uuid4())
+        event_data = {"ironic_object": {"uuid": node_uuid, "driver": "idrac"}}
+
+        handle_node_delete_event(MagicMock(), MagicMock(), event_data)
+
+        mock_delete.assert_called_once()
+        assert mock_delete.call_args.args[0] == node_uuid
