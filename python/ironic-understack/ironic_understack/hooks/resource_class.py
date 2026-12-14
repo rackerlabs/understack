@@ -59,6 +59,10 @@ class ResourceClassHook(base.InspectionHook):
 
 
 def parse_inventory(inventory: dict) -> Machine:
+    if not isinstance(inventory, dict):
+        raise _InventoryError(
+            f"inventory must be a dict, got {type(inventory).__name__}"
+        )
     return Machine(
         memory_mb=parse_memory(inventory),
         cpu=parse_cpu_model(inventory),
@@ -69,36 +73,100 @@ def parse_inventory(inventory: dict) -> Machine:
     )
 
 
+def _section(inventory: dict, key: str) -> dict:
+    """Return inventory[key] as a dict, treating missing/None as empty."""
+    value = inventory.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _InventoryError(
+            f"inventory '{key}' must be a dict, got {type(value).__name__}"
+        )
+    return value
+
+
+def _to_int(value, description: str) -> int:
+    """Convert value to int, rejecting bools, fractions and junk."""
+    if isinstance(value, bool):
+        raise _InventoryError(f"inventory {description} is not a number: {value!r}")
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise _InventoryError(
+                f"inventory {description} is not a whole number: {value!r}"
+            )
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise _InventoryError(
+            f"inventory {description} is not a number: {value!r}"
+        ) from None
+
+
+def _to_str(value, description: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise _InventoryError(
+            f"inventory {description} must be a string, got {type(value).__name__}"
+        )
+    return value
+
+
 def parse_memory(inventory: dict) -> int:
-    memory = inventory.get("memory", {}).get("physical_mb")
-    if not memory:
+    memory = _section(inventory, "memory").get("physical_mb")
+    if memory is None:
         raise _InventoryError("inventory is missing memory information")
-    return memory
+    memory_mb = _to_int(memory, "memory physical_mb")
+    if memory_mb <= 0:
+        raise _InventoryError(f"inventory memory physical_mb is invalid: {memory!r}")
+    return memory_mb
 
 
 def parse_cpu_model(inventory: dict) -> str:
-    model = inventory.get("cpu", {}).get("model_name")
-    if not model:
+    model = _to_str(_section(inventory, "cpu").get("model_name"), "CPU model_name")
+    if not model.strip():
         raise _InventoryError("inventory is missing CPU information")
     return model
 
 
 def parse_cpu_cores(inventory: dict) -> int:
-    return int(inventory.get("cpu", {}).get("count", 0))
+    count = _section(inventory, "cpu").get("count")
+    if count is None:
+        return 0
+    cores = _to_int(count, "CPU count")
+    if cores < 0:
+        raise _InventoryError(f"inventory CPU count is negative: {count!r}")
+    return cores
 
 
 def parse_disk_gb(inventory: dict) -> int:
-    disks = inventory.get("disks", [])
+    disks = inventory.get("disks")
     if not disks:
         raise _InventoryError("inventory is missing disk information")
-    size_bytes = disks[0].get("size")
-    if not size_bytes:
+    if not isinstance(disks, list):
+        raise _InventoryError(
+            f"inventory 'disks' must be a list, got {type(disks).__name__}"
+        )
+    disk = disks[0]
+    if not isinstance(disk, dict):
+        raise _InventoryError(
+            f"inventory disk entry must be a dict, got {type(disk).__name__}"
+        )
+    size_bytes = disk.get("size")
+    if size_bytes is None:
         raise _InventoryError("inventory is missing disk size information")
-    return int(size_bytes) // 10**9
+    size = _to_int(size_bytes, "disk size")
+    if size <= 0:
+        raise _InventoryError(f"inventory disk size is invalid: {size_bytes!r}")
+    return size // 10**9
 
 
 def parse_manufacturer(inventory: dict) -> str:
-    manufacturer = inventory.get("system_vendor", {}).get("manufacturer", "")
+    manufacturer = _to_str(
+        _section(inventory, "system_vendor").get("manufacturer"),
+        "system_vendor manufacturer",
+    )
     manufacturer = manufacturer.replace("Inc.", "").strip()
     if manufacturer == "HP":
         manufacturer = "HPE"
@@ -106,7 +174,10 @@ def parse_manufacturer(inventory: dict) -> str:
 
 
 def parse_model(inventory: dict) -> str:
-    model_name = inventory.get("system_vendor", {}).get("product_name", "")
+    model_name = _to_str(
+        _section(inventory, "system_vendor").get("product_name"),
+        "system_vendor product_name",
+    )
     # trim model info of SKUs by taking everything before the (
     model_name = model_name.split("(")[0].strip()
     return model_name
