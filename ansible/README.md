@@ -141,6 +141,26 @@ docker run --rm -it \
   --cmdline "-i /runner/inventory/hosts.yaml -vvv"
 ```
 
+## Example: run the Ironic deploy template playbook
+
+[`ironic-post-deploy.yaml`](./ironic-post-deploy.yaml) creates the XE7745
+tenant BMC deploy template. Creating deploy templates needs a system-scoped
+admin, so it reads credentials from `OS_*` environment variables instead of
+`clouds.yaml`. In-cluster they come from the `ironic-keystone-admin` Secret.
+Pass the same values locally, without any `OS_PROJECT_*` variables:
+
+```bash
+docker run --rm -it \
+  -v "$PWD/ansible:/runner/project" \
+  -e OS_AUTH_URL -e OS_USERNAME -e OS_PASSWORD -e OS_USER_DOMAIN_NAME \
+  -e OS_REGION_NAME -e OS_INTERFACE -e OS_SYSTEM_SCOPE=all \
+  understack-ansible \
+  ansible-runner run /tmp/runner \
+  --project-dir /runner/project \
+  --playbook ironic-post-deploy.yaml \
+  --cmdline "-vvv"
+```
+
 ## Run with ansible-playbook instead
 
 If you want a simpler interactive container shell:

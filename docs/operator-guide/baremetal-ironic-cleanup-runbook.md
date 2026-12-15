@@ -457,8 +457,8 @@ Current meaning:
 
 - Ironic automated cleaning is enabled with `automated_clean: true`.
 - The older default disk erase priorities are set to `0`.
-- `deploy.erase_devices_express` is enabled through
-  `clean_step_priority_override: deploy.erase_devices_express:95`.
+- `deploy.erase_devices_express` is enabled at priority `95` through
+  `clean_step_priority_override`.
 - The default box cleanup path is not configured as an Ironic runbook in this
   repository. It is Ironic automated cleaning with a clean-step priority
   override.

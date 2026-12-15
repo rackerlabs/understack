@@ -44,6 +44,7 @@ Required or commonly required items:
 Optional additions:
 
 - `Additional integration Secrets`: Add more Secrets beside the API token if individual workflows need their own credentials or endpoints.
+- `bmc-tenant-user-master` Secret: Required by the `tenant-user-password` workflow. Provide `key` with the same master key as the Ironic conductor's Secret. See [BMC tenant user master key](ironic.md#bmc-tenant-user-master-key).
 
 ## Enrollment Workflow Configuration
 

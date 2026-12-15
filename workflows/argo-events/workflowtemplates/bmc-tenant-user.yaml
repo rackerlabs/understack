@@ -1,0 +1,71 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: bmc-tenant-user
+  annotations:
+    workflows.argoproj.io/title: Configure or remove the project tenant user on a node BMC
+    workflows.argoproj.io/description: |
+      Defined in `workflows/argo-events/workflowtemplates/bmc-tenant-user.yaml`
+      Runs the bmc-configure-tenant-user runbook, or bmc-remove-tenant-users
+      with action remove, through Ironic cleaning (manageable nodes) or
+      servicing (active nodes). The account belongs to the node's lessee
+      project; a node without a lessee fails. For both actions, nodes without
+      a matching runbook trait, and sites without the runbook installed, are
+      skipped.
+      node_uuid must be the node's UUID in canonical form (lowercase, with
+      dashes), not its name. The per-node mutex is keyed on this value, and
+      the workflow rejects anything else so two runs cannot hold different
+      mutexes for the same node.
+      Invoke this workflow manually to configure or remove tenant access:
+      ```
+      argo -n argo-events submit --from workflowtemplate/bmc-tenant-user \
+        -p node_uuid="$NODE_UUID" --watch
+      argo -n argo-events submit --from workflowtemplate/bmc-tenant-user \
+        -p node_uuid="$NODE_UUID" -p action=remove --watch
+      ```
+spec:
+  entrypoint: run
+  serviceAccountName: workflow
+  arguments:
+    parameters:
+      # Canonical node UUID; names are rejected because the mutex keys on it.
+      - name: node_uuid
+      # configure, or remove to delete tenant accounts from the node.
+      - name: action
+        value: configure
+  templates:
+    - name: run
+      inputs:
+        parameters:
+          - name: node_uuid
+          - name: action
+            value: configure
+      synchronization:
+        mutexes:
+          - name: ironic-runbooks-{{inputs.parameters.node_uuid}}
+      volumes:
+        - name: openstack
+          secret:
+            secretName: baremetal-manage
+            items:
+              - key: clouds.yaml
+                path: clouds.yaml
+      container:
+        image: ghcr.io/rackerlabs/understack/ironic-nautobot-client:latest
+        command:
+          - configure-tenant-user
+        args:
+          - --node
+          - "{{inputs.parameters.node_uuid}}"
+          - --action
+          - "{{inputs.parameters.action}}"
+        envFrom:
+          - configMapRef:
+              name: cluster-metadata
+        env:
+          - name: OS_CLOUD
+            value: understack
+        volumeMounts:
+          - name: openstack
+            mountPath: /etc/openstack
+            readOnly: true
