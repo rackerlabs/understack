@@ -220,7 +220,10 @@ class TestHandleProvisionEnd:
             "instance_uuid"
         ]
         mock_conn.get_server_by_id.assert_called_once_with(instance_uuid)
-        mock_save_output.assert_called_once_with("storage", "not-found")
+        assert [call.args for call in mock_save_output.call_args_list] == [
+            ("bmc_tenant_user", "not-set"),
+            ("storage", "not-found"),
+        ]
         mock_create_connector.assert_not_called()
 
     @patch("understack_workflows.oslo_event.ironic_node.create_volume_connector")
@@ -253,6 +256,7 @@ class TestHandleProvisionEnd:
 
         # Check save_output calls
         expected_calls = [
+            ("bmc_tenant_user", "not-set"),
             ("storage", "wanted"),
             ("node_uuid", node_uuid),
             ("instance_uuid", instance_uuid),
@@ -292,6 +296,7 @@ class TestHandleProvisionEnd:
 
         # Check save_output calls
         expected_calls = [
+            ("bmc_tenant_user", "not-set"),
             ("storage", "not-set"),
             ("node_uuid", node_uuid),
             ("instance_uuid", instance_uuid),
@@ -329,12 +334,47 @@ class TestHandleProvisionEnd:
         node_uuid = ironic_data["uuid"]
 
         expected_calls = [
+            ("bmc_tenant_user", "not-set"),
             ("storage", "not-set"),
             ("node_uuid", node_uuid),
             ("instance_uuid", instance_uuid),
         ]
         actual_calls = [call.args for call in mock_save_output.call_args_list]
         assert actual_calls == expected_calls
+
+    @patch("understack_workflows.oslo_event.ironic_node.create_volume_connector")
+    @patch("understack_workflows.oslo_event.ironic_node.save_output")
+    @patch("understack_workflows.oslo_event.ironic_node.is_project_svm_enabled")
+    def test_handle_provision_end_bmc_tenant_user_wanted(
+        self,
+        mock_is_svm_enabled,
+        mock_save_output,
+        mock_create_connector,
+        mock_conn,
+        mock_nautobot,
+        valid_event_data,
+    ):
+        """A tagged project asks for a BMC tenant user on its node."""
+        mock_is_svm_enabled.return_value = False
+        mock_conn.identity.get_project.return_value.tags = [
+            "UNDERSTACK_BMC_TENANT_USER"
+        ]
+        mock_conn.get_server_by_id.return_value.metadata = {}
+        ironic_data = valid_event_data["payload"]["ironic_object.data"]
+
+        ironic_data["provision_state"] = "deploy failed"
+        handle_provision_end(mock_conn, mock_nautobot, valid_event_data)
+        mock_save_output.assert_any_call("bmc_tenant_user", "not-set")
+
+        ironic_data["provision_state"] = "active"
+        mock_save_output.reset_mock()
+        mock_conn.identity.get_project.reset_mock()
+        result = handle_provision_end(mock_conn, mock_nautobot, valid_event_data)
+
+        assert result == 0
+        lessee = valid_event_data["payload"]["ironic_object.data"]["lessee"]
+        mock_conn.identity.get_project.assert_called_once_with(uuid.UUID(lessee).hex)
+        mock_save_output.assert_any_call("bmc_tenant_user", "wanted")
 
 
 class TestCreateVolumeConnector:

@@ -1,0 +1,67 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: reconcile-idrac-users
+  annotations:
+    workflows.argoproj.io/title: Reconcile project iDRAC tenant access
+    workflows.argoproj.io/description: |
+      Handles project updates independently of NetApp workflows. Sites without
+      the requested tenant runbook do not schedule node actions.
+spec:
+  entrypoint: main
+  serviceAccountName: workflow
+  arguments:
+    parameters:
+      - name: project_id
+      - name: event_type
+  templates:
+    - name: main
+      steps:
+        - - name: project
+            when: "'{{workflow.parameters.event_type}}' == 'identity.project.updated'"
+            template: project
+    - name: project
+      steps:
+        - - name: reconcile
+            template: reconcile
+        - - name: apply
+            templateRef:
+              name: bmc-tenant-user
+              template: run
+            withParam: "{{steps.reconcile.outputs.parameters.nodes}}"
+            arguments:
+              parameters:
+                - name: node_uuid
+                  value: "{{item}}"
+                - name: action
+                  value: "{{steps.reconcile.outputs.parameters.action}}"
+    - name: reconcile
+      volumes:
+        - name: openstack
+          secret:
+            secretName: baremetal-manage
+            items:
+              - key: clouds.yaml
+                path: clouds.yaml
+      container:
+        image: ghcr.io/rackerlabs/understack/ironic-nautobot-client:latest
+        command: [reconcile-idrac-users]
+        args: [--project, "{{workflow.parameters.project_id}}"]
+        envFrom:
+          - configMapRef:
+              name: cluster-metadata
+        env:
+          - name: OS_CLOUD
+            value: understack
+        volumeMounts:
+          - name: openstack
+            mountPath: /etc/openstack
+            readOnly: true
+      outputs:
+        parameters:
+          - name: action
+            valueFrom:
+              path: /var/run/argo/output.bmc_tenant_user_action
+          - name: nodes
+            valueFrom:
+              path: /var/run/argo/output.bmc_tenant_user_nodes

@@ -101,6 +101,10 @@ spec:
             valueFrom:
               path: /var/run/argo/output.storage
               default: "undefined"
+          - name: bmc_tenant_user
+            valueFrom:
+              path: /var/run/argo/output.bmc_tenant_user
+              default: "undefined"
           - name: node_uuid
             valueFrom:
               path: /var/run/argo/output.node_uuid

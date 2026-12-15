@@ -11,13 +11,11 @@ metadata:
       servicing (active nodes). The account belongs to the node's lessee
       project; a node without a lessee fails. Nodes without a matching runbook
       trait are skipped.
-      Invoke this workflow manually to configure or remove tenant access:
-      ```
-      argo -n argo-events submit --from workflowtemplate/bmc-tenant-user \
-        -p node_uuid="$NODE" --watch
-      argo -n argo-events submit --from workflowtemplate/bmc-tenant-user \
-        -p node_uuid="$NODE" -p action=remove --watch
-      ```
+      The ironic-prov sensor runs this after a deploy for projects tagged
+      UNDERSTACK_BMC_TENANT_USER. The keystone-project sensor runs it on a
+      project's active nodes in an independent workflow when the project is
+      updated: configure if tagged, remove if not. Sites without the action's
+      runbook do not schedule node actions.
 spec:
   entrypoint: run
   serviceAccountName: workflow

@@ -8,6 +8,9 @@ from openstack.exceptions import ConflictException
 from pynautobot.core.api import Api as Nautobot
 
 from understack_workflows.helpers import save_output
+from understack_workflows.oslo_event.keystone_project import (
+    is_project_bmc_tenant_user_enabled,
+)
 from understack_workflows.oslo_event.keystone_project import is_project_svm_enabled
 
 logger = logging.getLogger(__name__)
@@ -79,6 +82,13 @@ def handle_provision_end(
 
     logger.info("Checking if project %s is tagged with UNDERSTACK_SVM", event.lessee)
     svm_enabled = is_project_svm_enabled(conn, event.lessee_undashed)
+    # A failed deploy also ends "deploying"; only an active node gets the user.
+    if payload_data.get("provision_state") == "active" and (
+        is_project_bmc_tenant_user_enabled(conn, event.lessee_undashed)
+    ):
+        save_output("bmc_tenant_user", "wanted")
+    else:
+        save_output("bmc_tenant_user", "not-set")
 
     # Check if the server instance has an appropriate property.
     logger.info("Looking up Nova instance %s", event.instance_uuid)
