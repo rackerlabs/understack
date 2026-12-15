@@ -184,7 +184,7 @@ def _inspection_data(
         found.append(entry)
 
     inventory = {
-        "system_vendor": system_vendor(version),
+        "system_vendor": system_vendor(version, components),
         "cpu": cpu(version, cpu_count),
         "memory": memory(version),
         "chassis": chassis(version, chassis_mac),
@@ -207,17 +207,28 @@ def chassis(version: dict, mac_address: str | None) -> dict[str, str]:
     return {k: v for k, v in found.items() if v}
 
 
-def system_vendor(version: dict) -> dict[str, str]:
-    """Return the inventory's ``system_vendor`` from ``show version``.
+def system_vendor(
+    version: dict, components: list[dict[str, str]] | None = None
+) -> dict[str, str]:
+    """Return the inventory's ``system_vendor``.
 
     Has ``manufacturer``, ``product_name`` (the chassis model, e.g.
     ``C93180YC-FX3``) and ``serial_number``, each left out if not
     reported.
+
+    ``serial_number`` is the chassis serial, as it is for a server: the
+    ``Chassis`` entry's from ``show inventory``. ``show version``
+    proc_board_id is only used when that is not reported, since on a
+    modular switch it is the supervisor's serial, not the chassis's.
     """
+    chassis = next(
+        (c for c in components or [] if c.get("name") == "Chassis"),
+        {},
+    )
     found = {
         "manufacturer": version.get("manufacturer") or MANUFACTURER,
         "product_name": product_name(version.get("chassis_id")),
-        "serial_number": version.get("proc_board_id"),
+        "serial_number": chassis.get("serial_number") or version.get("proc_board_id"),
     }
     return {k: str(v) for k, v in found.items() if v}
 
