@@ -1,0 +1,80 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: reconcile-idrac-users
+  annotations:
+    workflows.argoproj.io/title: Reconcile iDRAC tenant access for a project or node
+    workflows.argoproj.io/description: |
+      Defined in `workflows/argo-events/workflowtemplates/reconcile-idrac-users.yaml`
+      Decides which nodes need the tenant user from the project's
+      UNDERSTACK_BMC_TENANT_USER tag, then runs bmc-tenant-user on each.
+      With scope project, a tagged project gets the account on its active
+      nodes and an untagged project has it removed. With scope node, the node
+      gets the account if its lessee project is tagged. Sites without the
+      action's runbook do not schedule node actions.
+      The keystone-project-bmc-tenant-user sensor runs this on project updates
+      and the ironic-node-bmc-tenant-user sensor after each deploy.
+      ```
+      argo -n argo-events submit --from workflowtemplate/reconcile-idrac-users \
+        -p scope=project -p id="$PROJECT_ID" --watch
+      argo -n argo-events submit --from workflowtemplate/reconcile-idrac-users \
+        -p scope=node -p id="$NODE" --watch
+      ```
+spec:
+  entrypoint: main
+  serviceAccountName: workflow
+  arguments:
+    parameters:
+      # project or node
+      - name: scope
+        enum:
+          - project
+          - node
+      # Keystone project UUID or Ironic node UUID
+      - name: id
+  templates:
+    - name: main
+      steps:
+        - - name: reconcile
+            template: reconcile
+        - - name: apply
+            templateRef:
+              name: bmc-tenant-user
+              template: run
+            withParam: "{{steps.reconcile.outputs.parameters.nodes}}"
+            arguments:
+              parameters:
+                - name: node_uuid
+                  value: "{{item}}"
+                - name: action
+                  value: "{{steps.reconcile.outputs.parameters.action}}"
+    - name: reconcile
+      volumes:
+        - name: openstack
+          secret:
+            secretName: baremetal-manage
+            items:
+              - key: clouds.yaml
+                path: clouds.yaml
+      container:
+        image: ghcr.io/rackerlabs/understack/ironic-nautobot-client:latest
+        command: [reconcile-idrac-users]
+        args: ["--{{workflow.parameters.scope}}", "{{workflow.parameters.id}}"]
+        envFrom:
+          - configMapRef:
+              name: cluster-metadata
+        env:
+          - name: OS_CLOUD
+            value: understack
+        volumeMounts:
+          - name: openstack
+            mountPath: /etc/openstack
+            readOnly: true
+      outputs:
+        parameters:
+          - name: action
+            valueFrom:
+              path: /var/run/argo/output.bmc_tenant_user_action
+          - name: nodes
+            valueFrom:
+              path: /var/run/argo/output.bmc_tenant_user_nodes

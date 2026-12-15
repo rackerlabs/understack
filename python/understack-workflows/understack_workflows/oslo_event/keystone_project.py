@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 
 
 SVM_PROJECT_TAG = "UNDERSTACK_SVM"
+# Projects with this tag get an iDRAC tenant account on their deployed nodes.
+BMC_TENANT_USER_PROJECT_TAG = "UNDERSTACK_BMC_TENANT_USER"
 
 
 @dataclass
@@ -49,6 +51,10 @@ def is_project_svm_enabled(conn, project_id) -> bool:
     logger.debug("Project %s has tags: %s", project_id, tags)
     save_output("project_tags", json.dumps(tags))
     return SVM_PROJECT_TAG in tags
+
+
+def is_project_bmc_tenant_user_enabled(conn, project_id) -> bool:
+    return BMC_TENANT_USER_PROJECT_TAG in _keystone_project_tags(conn, project_id)
 
 
 def handle_project_created(

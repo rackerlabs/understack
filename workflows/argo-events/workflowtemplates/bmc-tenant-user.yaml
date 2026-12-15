@@ -11,6 +11,7 @@ metadata:
       servicing (active nodes). The account belongs to the node's lessee
       project; a node without a lessee fails. Nodes without a matching runbook
       trait are skipped.
+      Project tag automation runs this through reconcile-idrac-users.
       Invoke this workflow manually to configure or remove tenant access:
       ```
       argo -n argo-events submit --from workflowtemplate/bmc-tenant-user \
