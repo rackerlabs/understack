@@ -120,37 +120,4 @@ spec:
                         - name: project_id
                           value: {{ printf "{{workflow.parameters.project_id}}" | quote }}
 
-    # A separate workflow keeps storage failures from blocking BMC revocation.
-    - template:
-        name: bmc-tenant-user-project
-        k8s:
-          operation: create
-          parameters:
-            - dest: spec.arguments.parameters.0.value
-              src:
-                dataKey: body.payload.target.id
-                dependencyName: keystone-dep
-            - dest: spec.arguments.parameters.1.value
-              src:
-                dataKey: body.event_type
-                dependencyName: keystone-dep
-            - dest: metadata.labels.project
-              src:
-                dataKey: body.payload.target.id
-                dependencyName: keystone-dep
-          source:
-            resource:
-              apiVersion: argoproj.io/v1alpha1
-              kind: Workflow
-              metadata:
-                generateName: bmc-tenant-user-project-
-                namespace: argo-events
-              spec:
-                serviceAccountName: workflow
-                workflowTemplateRef:
-                  name: reconcile-idrac-users
-                arguments:
-                  parameters:
-                    - name: project_id
-                    - name: event_type
 {{- end }}

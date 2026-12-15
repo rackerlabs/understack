@@ -3,24 +3,37 @@ kind: WorkflowTemplate
 metadata:
   name: reconcile-idrac-users
   annotations:
-    workflows.argoproj.io/title: Reconcile project iDRAC tenant access
+    workflows.argoproj.io/title: Reconcile iDRAC tenant access for a project or node
     workflows.argoproj.io/description: |
-      Handles project updates independently of NetApp workflows. Sites without
-      the requested tenant runbook do not schedule node actions.
+      Defined in `workflows/argo-events/workflowtemplates/reconcile-idrac-users.yaml`
+      Decides which nodes need the tenant user from the project's
+      UNDERSTACK_BMC_TENANT_USER tag, then runs bmc-tenant-user on each.
+      With scope project, a tagged project gets the account on its active
+      nodes and an untagged project has it removed. With scope node, the node
+      gets the account if its lessee project is tagged. Sites without the
+      action's runbook do not schedule node actions.
+      The keystone-project-bmc-tenant-user sensor runs this on project updates
+      and the ironic-node-bmc-tenant-user sensor after each deploy.
+      ```
+      argo -n argo-events submit --from workflowtemplate/reconcile-idrac-users \
+        -p scope=project -p id="$PROJECT_ID" --watch
+      argo -n argo-events submit --from workflowtemplate/reconcile-idrac-users \
+        -p scope=node -p id="$NODE" --watch
+      ```
 spec:
   entrypoint: main
   serviceAccountName: workflow
   arguments:
     parameters:
-      - name: project_id
-      - name: event_type
+      # project or node
+      - name: scope
+        enum:
+          - project
+          - node
+      # Keystone project UUID or Ironic node UUID
+      - name: id
   templates:
     - name: main
-      steps:
-        - - name: project
-            when: "'{{workflow.parameters.event_type}}' == 'identity.project.updated'"
-            template: project
-    - name: project
       steps:
         - - name: reconcile
             template: reconcile
@@ -46,7 +59,7 @@ spec:
       container:
         image: ghcr.io/rackerlabs/understack/ironic-nautobot-client:latest
         command: [reconcile-idrac-users]
-        args: [--project, "{{workflow.parameters.project_id}}"]
+        args: ["--{{workflow.parameters.scope}}", "{{workflow.parameters.id}}"]
         envFrom:
           - configMapRef:
               name: cluster-metadata

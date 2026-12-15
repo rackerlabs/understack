@@ -124,13 +124,4 @@ spec:
                           value: storage_update_switches.yml
                         - name: extra_vars
                           value: "plan_mode=remediation"
-                    - name: bmc-tenant-user
-                      when: {{ printf "\"{{steps.oslo-events.outputs.parameters.bmc_tenant_user}}\" == 'wanted' && \"{{workflow.parameters.previous_provision_state}}\" == 'deploying'" | quote }}
-                      templateRef:
-                        name: bmc-tenant-user
-                        template: run
-                      arguments:
-                        parameters:
-                        - name: node_uuid
-                          value: {{ printf "{{steps.oslo-events.outputs.parameters.node_uuid}}" | quote }}
 {{- end }}
