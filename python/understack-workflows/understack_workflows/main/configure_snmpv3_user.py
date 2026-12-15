@@ -15,6 +15,14 @@ logger = logging.getLogger(__name__)
 RUNBOOK = "bmc-configure-snmpv3-user"
 
 
+class RunbookTraitMismatch(ValueError):
+    """The node has none of the runbook's traits."""
+
+
+class RunbookNotFound(LookupError):
+    """The runbook is not installed in Ironic."""
+
+
 retry_conflicts = retry(
     retry=retry_if_exception_type(exceptions.Conflict),
     stop=stop_after_delay(600),
@@ -48,23 +56,26 @@ def request_transition(client, node_uuid, action, source, **kwargs):
     client.set_node_provision_state(node_uuid, action, **kwargs)
 
 
-def configure_snmpv3_user(client: IronicClient, node_uuid: str) -> None:
-    """Run the SNMP runbook on a manageable or active node."""
+def run_bmc_runbook(client: IronicClient, node_uuid: str, name: str) -> None:
+    """Run an out-of-band BMC runbook on a manageable or active node."""
     node = get_idle_node(client, node_uuid)
     if node.maintenance:
         raise ValueError(f"Node {node_uuid} is in maintenance")
     if node.provision_state not in {"manageable", "active"}:
         raise ValueError(
-            f"Cannot run the SNMP runbook from {node.provision_state!r}; "
+            f"Cannot run runbook {name} from {node.provision_state!r}; "
             "expected manageable or active"
         )
 
-    runbook = client.get_runbook(RUNBOOK)
+    try:
+        runbook = client.get_runbook(name)
+    except exceptions.NotFound:
+        raise RunbookNotFound(f"Runbook {name} is not installed") from None
     if not runbook.disable_ramdisk:
-        raise ValueError(f"Runbook {RUNBOOK} must disable the ramdisk")
+        raise ValueError(f"Runbook {name} must disable the ramdisk")
     traits = client.get_node_traits(node_uuid)
     if not set(traits).intersection(runbook.traits):
-        raise ValueError(f"Node {node_uuid} has no matching trait for {RUNBOOK}")
+        raise RunbookTraitMismatch(f"Node {node_uuid} has no matching trait for {name}")
 
     servicing = node.provision_state == "active"
     expected = "active" if servicing else "manageable"
@@ -78,7 +89,12 @@ def configure_snmpv3_user(client: IronicClient, node_uuid: str) -> None:
     client.wait_for_node_provision_state(node_uuid, expected)
     error = getattr(client.get_node(node_uuid), "last_error", None)
     if error:
-        raise RuntimeError(f"SNMP runbook failed on node {node_uuid}: {error}")
+        raise RuntimeError(f"Runbook {name} failed on node {node_uuid}: {error}")
+
+
+def configure_snmpv3_user(client: IronicClient, node_uuid: str) -> None:
+    """Run the SNMP runbook on a manageable or active node."""
+    run_bmc_runbook(client, node_uuid, RUNBOOK)
 
 
 def argument_parser() -> argparse.ArgumentParser:

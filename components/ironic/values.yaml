@@ -160,6 +160,8 @@ conf:
     # enable sensors and metrics for redfish metrics - https://docs.openstack.org/ironic/latest/admin/drivers/redfish/metrics.html
       post_boot_retry_attempts: 6
       post_boot_retry_delay: 30
+    drac:
+      tenant_master_key_file: /etc/ironic/tenant-master/key
     cisco_nxos:
       inspection_hooks: "node_name"
     sensor_data:
@@ -369,6 +371,10 @@ pod:
           - name: ironic-oidc-https-cert
             mountPath: /etc/ironic/oidc-https-cert
             readOnly: true
+          # iDRAC tenant user master key; empty on sites without one.
+          - name: bmc-tenant-user-master
+            mountPath: /etc/ironic/tenant-master
+            readOnly: true
         volumes:
           - name: dnsmasq-ironic
             persistentVolumeClaim:
@@ -392,6 +398,10 @@ pod:
           - name: ironic-oidc-https-cert
             configMap:
               name: ironic-oidc-https-cert
+              optional: true
+          - name: bmc-tenant-user-master
+            secret:
+              secretName: bmc-tenant-user-master
               optional: true
           # Shared refresh script used by bmc-sso-cert-init.
           - name: ironic-oidc-cert-fetch

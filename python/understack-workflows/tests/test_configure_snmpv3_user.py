@@ -104,6 +104,13 @@ def test_validation_precedes_state_changes(client, invalid):
     client.set_node_provision_state.assert_not_called()
 
 
+def test_missing_runbook_is_reported_separately(client):
+    client.get_runbook.side_effect = exceptions.NotFound()
+    with pytest.raises(cli.RunbookNotFound, match="not installed"):
+        cli.run_bmc_runbook(client, "node-uuid", "bmc-configure-tenant-user")
+    client.set_node_provision_state.assert_not_called()
+
+
 def test_busy_node_is_read_again_before_any_mutation(client):
     busy = deepcopy(client.node)
     busy.target_power_state = "power on"
