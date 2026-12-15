@@ -45,6 +45,17 @@ class InvalidRackPositionError(ValueError):
     """Raised when an explicit rack position cannot be applied safely."""
 
 
+# Drivers of switch nodes. A switch's Nautobot device, its interfaces and
+# their cables are owned elsewhere; the sync only fills in what the switch
+# reports about itself (see _sync_switch_to_nautobot).
+SWITCH_DRIVERS = ("cisco_nxos",)
+
+
+def _is_switch(node) -> bool:
+    """Check if node is a network switch."""
+    return getattr(node, "driver", None) in SWITCH_DRIVERS
+
+
 def _is_network_appliance(node) -> bool:
     """Check if node is a network appliance (non-server hardware).
 
@@ -184,6 +195,8 @@ class DeviceInfo:
     # Hardware
     manufacturer: str | None = None
     model: str | None = None
+    # Matched against the Nautobot device type's part number (switches)
+    part_number: str | None = None
 
     # Specs (from properties)
     memory_mb: int | None = None
@@ -341,6 +354,28 @@ def _populate_from_netdev_properties(device_info: DeviceInfo, node) -> None:
     # HA mate serial for firewalls (informational only until proper HA design exists)
     if extra.get("mate_serial"):
         device_info.custom_fields["mate_serial"] = str(extra["mate_serial"])
+
+
+def _populate_from_switch(device_info: DeviceInfo, inventory: dict | None) -> None:
+    """Populate device info for a switch from its inventory.
+
+    Only what the switch reports about itself: serial, chassis part number
+    and chassis MAC. Everything else on its Nautobot device is left alone.
+    """
+    inv = (inventory or {}).get("inventory") or {}
+
+    serial = (inv.get("system_vendor") or {}).get("serial_number")
+    if serial:
+        device_info.serial_number = serial
+
+    for component in inv.get("components") or []:
+        if component.get("name") == "Chassis" and component.get("product_id"):
+            device_info.part_number = component["product_id"]
+            break
+
+    mac = (inv.get("chassis") or {}).get("mac_address")
+    if mac:
+        device_info.custom_fields["chassis_mac_address"] = str(mac).upper()
 
 
 def _generate_device_name(device_info: DeviceInfo) -> None:
@@ -535,6 +570,10 @@ def fetch_node_details(
             logger.debug(
                 "[node:%s] No inventory for netdev appliance (expected)", node_uuid
             )
+        elif _is_switch(node):
+            logger.info(
+                "[node:%s] No inventory yet for switch (not inspected)", node_uuid
+            )
         else:
             logger.info(
                 "[node:%s] No inventory yet for server (not inspected)", node_uuid
@@ -542,6 +581,10 @@ def fetch_node_details(
         inventory = {}
 
     ports = ironic_client.list_ports(node_id=node_uuid)
+
+    if _is_switch(node):
+        _populate_from_switch(device_info, inventory)
+        return device_info, inventory, ports, node
 
     # Populate in order
     _populate_from_node(device_info, node)
@@ -842,6 +885,165 @@ def _find_or_create_nautobot_device(
     return _create_nautobot_device(ironic_node_info, nautobot_client)
 
 
+def _device_type_for_part_number(part_number: str, nautobot_client: Nautobot):
+    """Return the one Nautobot device type with this part number, or None."""
+    device_types = list(
+        nautobot_client.dcim.device_types.filter(part_number=part_number)
+    )
+    if len(device_types) != 1:
+        # No device type for a model is common and would warn on every
+        # event; more than one is a Nautobot data problem.
+        log = logger.warning if device_types else logger.info
+        log(
+            "Part number %s matched %d Nautobot device types, not checking it",
+            part_number,
+            len(device_types),
+        )
+        return None
+    return device_types[0]
+
+
+def _update_switch_device(
+    device_info: DeviceInfo, nautobot_device, nautobot_client: Nautobot
+) -> bool:
+    """Update a switch's Nautobot device with what the switch reports.
+
+    Only the serial and custom fields from device_info are changed; the
+    device type is checked against the inspected part number. Name, status,
+    role, location, rack, platform, tenant and the rest are owned by whoever
+    created the device.
+
+    Returns True if any changes were made.
+    """
+    updated = False
+
+    if (
+        device_info.serial_number
+        and nautobot_device.serial != device_info.serial_number
+    ):
+        logger.info(
+            "[node:%s] Updating serial: %s -> %s",
+            device_info.uuid,
+            nautobot_device.serial,
+            device_info.serial_number,
+        )
+        nautobot_device.serial = device_info.serial_number
+        updated = True
+
+    # The device type is only checked: changing it does not rebuild the
+    # device's interfaces and can be refused if it no longer fits the rack.
+    if device_info.part_number:
+        device_type = _device_type_for_part_number(
+            device_info.part_number, nautobot_client
+        )
+        current = _get_record_value(nautobot_device.device_type, "id")
+        if device_type and device_type.id != current:
+            logger.warning(
+                "[node:%s] Nautobot device type %s does not match device type "
+                "%s for inspected part number %s; not changing it",
+                device_info.uuid,
+                current,
+                device_type.id,
+                device_info.part_number,
+            )
+
+    current_cf = dict(nautobot_device.custom_fields or {})
+    cf_updated = False
+    for key, value in device_info.custom_fields.items():
+        if current_cf.get(key) != value:
+            logger.info(
+                "[node:%s] Updating custom field %s: %s -> %s",
+                device_info.uuid,
+                key,
+                current_cf.get(key),
+                value,
+            )
+            current_cf[key] = value
+            cf_updated = True
+    if cf_updated:
+        nautobot_device.custom_fields = current_cf
+        updated = True
+
+    if updated:
+        nautobot_device.save()
+    return updated
+
+
+def _update_switch_interfaces(
+    node_uuid: str, inventory: dict, nautobot_client: Nautobot
+) -> None:
+    """Set the MAC of each existing switch interface from the inventory.
+
+    Interfaces are matched by name, and only those on the switch's own
+    device: Nautobot's device filter also returns the interfaces of the
+    other members when the device is a virtual chassis master. None are
+    created or deleted, and cables are left alone.
+    """
+    macs = {
+        i["name"]: str(i["mac_address"]).upper()
+        for i in ((inventory or {}).get("inventory") or {}).get("interfaces") or []
+        if i.get("name") and i.get("mac_address")
+    }
+    if not macs:
+        return
+
+    interfaces: list[Any] = list(
+        nautobot_client.dcim.interfaces.filter(device=node_uuid)
+    )
+    for intf in interfaces:
+        device = getattr(intf, "device", None)
+        if device is None or str(device.id) != node_uuid:
+            continue
+        mac = macs.pop(intf.name, None)
+        if mac is None:
+            continue
+        current = str(intf.mac_address).upper() if intf.mac_address else None
+        if current != mac:
+            logger.info(
+                "[node:%s] Interface %s MAC %s -> %s",
+                node_uuid,
+                intf.name,
+                current,
+                mac,
+            )
+            intf.mac_address = mac
+            intf.save()
+
+    if macs:
+        logger.warning(
+            "[node:%s] Inventory interfaces with no Nautobot interface: %s",
+            node_uuid,
+            ", ".join(sorted(macs)),
+        )
+
+
+def _sync_switch_to_nautobot(
+    device_info: DeviceInfo,
+    inventory: dict,
+    nautobot_client: Nautobot,
+    sync_interfaces: bool = True,
+) -> int:
+    """Sync a switch node to its existing Nautobot device.
+
+    The device must already exist with the node's UUID as its ID; it is
+    never created, deleted or renamed, its status is not touched, and its
+    interfaces and cables are not created or removed.
+    """
+    nautobot_device = nautobot_client.dcim.devices.get(id=device_info.uuid)
+    if not nautobot_device:
+        logger.warning(
+            "[node:%s] No Nautobot device with this ID; switch devices are not "
+            "created by the sync",
+            device_info.uuid,
+        )
+        return EXIT_STATUS_FAILURE
+
+    _update_switch_device(device_info, nautobot_device, nautobot_client)
+    if sync_interfaces:
+        _update_switch_interfaces(device_info.uuid, inventory, nautobot_client)
+    return EXIT_STATUS_SUCCESS
+
+
 @tenacity.retry(
     retry=tenacity.retry_if_exception(_is_retryable_error),
     wait=tenacity.wait_random_exponential(
@@ -888,6 +1090,11 @@ def sync_device_to_nautobot(
             node_uuid, ironic_client, nautobot_client, location
         )
 
+        if _is_switch(node):
+            return _sync_switch_to_nautobot(
+                ironic_node_info, inventory, nautobot_client, sync_interfaces
+            )
+
         nautobot_device = _find_or_create_nautobot_device(
             ironic_node_info, nautobot_client
         )
@@ -930,19 +1137,27 @@ def _extract_node_uuid_from_event(event_data: dict[str, Any]) -> str | None:
 
     All these payloads have 'uuid' in ironic_object.data or at top level.
     """
-    # Try payload.ironic_object.data.uuid first (standard notification format)
+    return _node_data_from_event(event_data).get("uuid")
+
+
+def _node_data_from_event(event_data: dict[str, Any]) -> dict[str, Any]:
+    """Return the node fields of an Ironic node event, or {} if none.
+
+    Uses payload.ironic_object.data (the standard notification format) or
+    else a top-level ironic_object (some event formats), whichever has the
+    node UUID, so the UUID and the other fields come from the same place.
+    """
     payload = event_data.get("payload", {})
     if isinstance(payload, dict):
         ironic_data = payload.get("ironic_object.data", {})
         if isinstance(ironic_data, dict) and ironic_data.get("uuid"):
-            return ironic_data["uuid"]
+            return ironic_data
 
-    # Try ironic_object.uuid at top level (some event formats)
     ironic_object = event_data.get("ironic_object", {})
     if isinstance(ironic_object, dict) and ironic_object.get("uuid"):
-        return ironic_object["uuid"]
+        return ironic_object
 
-    return None
+    return {}
 
 
 def handle_node_event(
@@ -1022,10 +1237,18 @@ def handle_node_delete_event(
     Returns:
         EXIT_STATUS_SUCCESS on success, EXIT_STATUS_FAILURE on failure
     """
-    node_uuid = _extract_node_uuid_from_event(event_data)
+    node_data = _node_data_from_event(event_data)
+    node_uuid = node_data.get("uuid")
     if not node_uuid:
         logger.error("Could not extract node UUID from delete event: %s", event_data)
         return EXIT_STATUS_FAILURE
+
+    driver = node_data.get("driver")
+    if driver in SWITCH_DRIVERS:
+        logger.info(
+            "Node %s is a %s switch, leaving its Nautobot device", node_uuid, driver
+        )
+        return EXIT_STATUS_SUCCESS
 
     logger.info("Handling node delete for %s", node_uuid)
     return delete_device_from_nautobot(node_uuid, nautobot_client)

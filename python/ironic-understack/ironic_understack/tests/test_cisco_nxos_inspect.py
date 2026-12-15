@@ -14,7 +14,7 @@ VERSION = {
     "host_name": "leaf-example-1",
     "nxos_ver_str": "10.3(4a)",
     "chassis_id": "cisco Nexus9000 C93180YC-FX Chassis",
-    "proc_board_id": "FDO00000001",
+    "proc_board_id": "SUP00000001",
     "cpu_name": "Intel(R) Xeon(R) CPU D-1526 @ 1.80GHz",
     "memory": 16312092,
     "mem_type": "kB",
@@ -285,17 +285,42 @@ def test_system_vendor_uses_the_reported_manufacturer():
     ) == {
         "manufacturer": "Cisco Systems Inc",
         "product_name": "C93180YC-FX",
-        "serial_number": "FDO00000001",
+        "serial_number": "SUP00000001",
     }
 
 
+def test_system_vendor_serial_is_the_chassis_serial():
+    components = [
+        {"name": "Slot 1", "serial_number": "SLOT0000001"},
+        {"name": "Chassis", "serial_number": "FDO00000001"},
+    ]
+
+    vendor = cisco_nxos_inspect.system_vendor(VERSION, components)
+
+    assert vendor["serial_number"] == "FDO00000001"
+
+
+@pytest.mark.parametrize(
+    "components",
+    [None, [], [{"name": "Chassis", "product_id": "N9K-C93180YC-FX"}]],
+    ids=["no-inventory", "no-chassis", "no-chassis-serial"],
+)
+def test_system_vendor_serial_falls_back_to_board_id(components):
+    vendor = cisco_nxos_inspect.system_vendor(VERSION, components)
+
+    assert vendor["serial_number"] == "SUP00000001"
+
+
 def test_inventory_leaves_out_what_is_not_reported(task, client, store):
-    _switch_reports(client, version={"nxos_ver_str": "10.3(4a)"}, resources={})
+    _switch_reports(
+        client, version={"nxos_ver_str": "10.3(4a)"}, resources={}, inventory={}
+    )
 
     CiscoNxosInspect().inspect_hardware(task)
 
     inventory = _inventory(store)
     assert inventory["system_vendor"] == {"manufacturer": "Cisco Systems, Inc."}
+    assert "components" not in inventory
     assert "cpu" not in inventory
     assert "memory" not in inventory
     assert inventory["chassis"] == {"mac_address": "00:de:fb:00:00:00"}
