@@ -1,0 +1,32 @@
+{{- if eq (include "understack.isEnabled" (list $.Values.site "extra_manifests")) "true" }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name "extra-manifests" }}
+  finalizers:
+  - resources-finalizer.argocd.argoproj.io
+  annotations:
+    argocd.argoproj.io/compare-options: ServerSideDiff=true,IncludeMutationWebhook=true
+{{- include "understack.appLabelsBlock" $ | nindent 2 }}
+spec:
+  destination:
+    # Only used for namespaced resources that do not set metadata.namespace.
+    # Cluster-scoped resources ignore it. Existing namespace, already permitted
+    # by the understack AppProject, so no CreateNamespace.
+    namespace: kube-system
+    server: {{ $.Values.cluster_server }}
+  project: understack
+  sources:
+  - path: {{ include "understack.deploy_path" $ }}/extra-manifests
+    repoURL: {{ include "understack.deploy_url" $ }}
+    targetRevision: {{ include "understack.deploy_ref" $ }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+    - ServerSideApply=true
+    - RespectIgnoreDifferences=true
+    - ApplyOutOfSyncOnly=true
+{{- end }}
