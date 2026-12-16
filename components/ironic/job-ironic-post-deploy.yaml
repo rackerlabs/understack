@@ -1,0 +1,77 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ironic-post-deploy
+  labels:
+    app.kubernetes.io/name: ironic
+    app.kubernetes.io/component: post-deploy
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ansible
+          image: ghcr.io/rackerlabs/understack/ansible@sha256:af2cd9257d5ee79146f780dd06b6dc36714759ba25f8014934bf81822f83c4f4
+          imagePullPolicy: Always
+          command: ["ansible-runner", "run", "/runner", "--playbook", "ironic-post-deploy.yaml"]
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: false
+          # Deploy templates need a system-scoped admin, so the project
+          # fields from the Secret are left out.
+          env:
+            - name: OS_SYSTEM_SCOPE
+              value: all
+            - name: OS_AUTH_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_AUTH_URL
+            - name: OS_REGION_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_REGION_NAME
+            - name: OS_INTERFACE
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_INTERFACE
+            - name: OS_USER_DOMAIN_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_USER_DOMAIN_NAME
+            - name: OS_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_USERNAME
+            - name: OS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ironic-keystone-admin
+                  key: OS_PASSWORD
+      restartPolicy: Never
