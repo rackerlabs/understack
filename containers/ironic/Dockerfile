@@ -11,12 +11,12 @@ RUN apt-get update && \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # renovate: name=openstack/ironic repo=https://github.com/rackerlabs/ironic.git branch=understack/2026.2
-ARG IRONIC_GIT_REF=e237fc3b35799c6b9e8ee4c4eee67da18bb36d04
+ARG IRONIC_GIT_REF=c3d08f13454bf272fa3852d8d62e1b1ac9e458dd
 ADD --keep-git-dir=true https://github.com/rackerlabs/ironic.git#${IRONIC_GIT_REF} /src/ironic
 RUN git -C /src/ironic fetch --unshallow --tags
 
 # renovate: name=openstack/sushy repo=https://github.com/rackerlabs/sushy.git branch=understack/2026.2
-ARG SUSHY_GIT_REF=9ca2cb1101899e7c8e83dd769d26aabccc7b94c1
+ARG SUSHY_GIT_REF=1d8fe9babb1709cf91a8746034d8cf33292a79a4
 ADD --keep-git-dir=true https://github.com/rackerlabs/sushy.git#${SUSHY_GIT_REF} /src/sushy
 RUN git -C /src/sushy fetch --unshallow --tags && \
     sed -i '/sushy==.*/d' /upper-constraints.txt
