@@ -89,9 +89,9 @@ _netdev_reconcile_opts = [
         help=(
             "Run the periodic netdev-router reconciler in the OVN maintenance "
             "worker. It releases panos Ironic nodes whose instance_uuid names "
-            "a router that no longer exists. Set to false to stop it from "
-            "changing any node state; set dry_run to inspect what it would do "
-            "without changing anything."
+            "a router that no longer exists, then runs the wiring check. Set to "
+            "false to turn off everything in this section; set dry_run to "
+            "inspect what it would release without changing anything."
         ),
     ),
     cfg.BoolOpt(
@@ -101,6 +101,14 @@ _netdev_reconcile_opts = [
             "Log the netdev nodes the reconciler would release without "
             "releasing them. Use this to confirm the candidate set in a new "
             "region before letting it act."
+        ),
+    ),
+    cfg.BoolOpt(
+        "wiring_check",
+        default=True,
+        help=(
+            "Log a warning when a Palo Alto router's ports and trunk subports "
+            "disagree on two passes in a row. Read-only. Needs enabled."
         ),
     ),
 ]

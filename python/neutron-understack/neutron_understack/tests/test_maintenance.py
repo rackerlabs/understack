@@ -4,6 +4,7 @@ Registration tests use Neutron's maintenance discovery. Reconciliation tests
 inject the client and lock state to isolate the scan logic.
 """
 
+import typing
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,10 @@ from oslo_config import fixture as config_fixture
 
 from neutron_understack import config as understack_config
 from neutron_understack import ironic
+from neutron_understack.l3_router.palo_alto_wiring import DriftProblem
+from neutron_understack.l3_router.palo_alto_wiring import PaloAltoWiringAmbiguous
+from neutron_understack.l3_router.palo_alto_wiring import WiringDrift
+from neutron_understack.maintenance import _DRIFT_WARNINGS
 from neutron_understack.maintenance import RECONCILE_SPACING
 from neutron_understack.maintenance import NetdevRouterMaintenancePeriodics
 
@@ -51,7 +56,7 @@ class TestClientInitialization:
 
         constructor.assert_not_called()
         assert [callback for callback, _, _ in worker._callables] == [
-            uninitialized_periodics.reconcile_netdev_routers
+            uninitialized_periodics.reconcile_netdev_routers,
         ]
         if not enabled:
             uninitialized_periodics.reconcile_netdev_routers()
@@ -92,6 +97,9 @@ def _periodics(mocker, nodes=(), live_router_ids=()):
     """Build a reconciler with Ironic and the Neutron router table mocked."""
     obj = NetdevRouterMaintenancePeriodics.__new__(NetdevRouterMaintenancePeriodics)
     obj._orphans_seen = set()
+    obj._drift_seen = set()
+    obj._wiring = mocker.Mock()
+    obj._wiring.wiring_drift.return_value = []
     obj._idl = mocker.Mock(has_lock=True)
     obj._ironic_ref = mocker.Mock()
     obj._ironic_ref.panos_reconcile_nodes.return_value = list(nodes)
@@ -106,6 +114,14 @@ def _periodics(mocker, nodes=(), live_router_ids=()):
     return obj
 
 
+def _reconcile(obj):
+    obj._reconcile_once(obj._ironic_ref.panos_reconcile_nodes())
+
+
+def _check_wiring(obj):
+    obj._check_wiring_once(obj._ironic_ref.panos_reconcile_nodes())
+
+
 def _released_router_ids(obj):
     return [call.args[1] for call in obj._ironic_ref.release_orphan_node.call_args_list]
 
@@ -117,7 +133,7 @@ class TestOrphanConfirmation:
         # sighting must never be enough to release.
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
 
-        obj._reconcile_once()
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == {("n1", "r1")}
@@ -129,8 +145,8 @@ class TestOrphanConfirmation:
     def test_second_sighting_releases(self, mocker, reconcile_conf):
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         assert _released_router_ids(obj) == ["r1"]
 
@@ -139,8 +155,8 @@ class TestOrphanConfirmation:
             mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
         )
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
@@ -151,13 +167,13 @@ class TestOrphanConfirmation:
         # The in-flight create completes between passes: the sighting from the
         # first pass must not survive to authorize a release.
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
-        obj._reconcile_once()
+        _reconcile(obj)
 
         mocker.patch(
             "neutron_understack.maintenance.l3_obj.Router.objects_exist",
             return_value=True,
         )
-        obj._reconcile_once()
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
@@ -167,10 +183,10 @@ class TestOrphanConfirmation:
         # re-adopted by r2, whose router row is still being inserted. Keying the
         # sighting on the node alone would release r2's in-flight adoption.
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
-        obj._reconcile_once()
+        _reconcile(obj)
 
         obj._ironic_ref.panos_reconcile_nodes.return_value = [_node(mocker, "n1", "r2")]
-        obj._reconcile_once()
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == {("n1", "r2")}
@@ -178,8 +194,8 @@ class TestOrphanConfirmation:
     def test_node_without_a_stamp_is_ignored(self, mocker, reconcile_conf):
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", None)])
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
@@ -197,8 +213,8 @@ class TestOrphanConfirmation:
             ],
         )
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_called_once_with("n1", "r1")
 
@@ -215,8 +231,8 @@ class TestOrphanConfirmation:
             ],
         )
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
@@ -232,8 +248,8 @@ class TestOrphanConfirmation:
             live_router_ids=["live"],
         )
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         assert sorted(_released_router_ids(obj)) == ["also-gone", "gone"]
 
@@ -248,8 +264,8 @@ class TestReleaseFailureHandling:
         )
         exists.side_effect = [False, False, True]
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
@@ -264,8 +280,8 @@ class TestReleaseFailureHandling:
             True,
         ]
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         assert _released_router_ids(obj) == ["r1", "r2"]
 
@@ -273,8 +289,8 @@ class TestReleaseFailureHandling:
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
         obj._ironic_ref.release_orphan_node.side_effect = RuntimeError("boom")
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         # Still orphaned and still armed, so the next pass retries.
         assert obj._orphans_seen == {("n1", "r1")}
@@ -284,12 +300,12 @@ class TestReleaseFailureHandling:
         obj._ironic_ref.release_orphan_node.return_value = False
         obj._ironic_ref.release_orphan_node.side_effect = None
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         assert _released_router_ids(obj) == ["r1"]
         assert obj._orphans_seen == {("n1", "r1")}
-        obj._reconcile_once()
+        _reconcile(obj)
         assert _released_router_ids(obj) == ["r1", "r1"]
 
 
@@ -298,21 +314,29 @@ class TestConfigGates:
         reconcile_conf.config(group="netdev_router_reconcile", dry_run=True)
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == {("n1", "r1")}
 
-    def test_disabled_does_not_even_query_ironic(self, mocker, reconcile_conf):
-        reconcile_conf.config(group="netdev_router_reconcile", enabled=False)
+    @pytest.mark.parametrize("skip", ["disabled", "no_lock"])
+    def test_a_skipped_pass_reads_nothing_and_forgets(
+        self, mocker, reconcile_conf, skip
+    ):
+        # Otherwise the next sighting would count as the second in a row.
+        reconcile_conf.config(
+            group="netdev_router_reconcile", enabled=skip != "disabled"
+        )
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
+        obj._idl.has_lock = skip != "no_lock"
         obj._orphans_seen = {("n1", "r1")}
+        obj._drift_seen = {_DRIFT}
 
         obj.reconcile_netdev_routers()
 
         obj._ironic_ref.panos_reconcile_nodes.assert_not_called()
-        assert obj._orphans_seen == set()
+        assert obj._orphans_seen == obj._drift_seen == set()
 
     def test_a_failed_pass_never_escapes_the_periodic(self, mocker, reconcile_conf):
         # A failed scan is logged and retried on the next scheduled pass.
@@ -325,23 +349,112 @@ class TestConfigGates:
 
         assert obj._orphans_seen == set()
 
-    def test_enabled_pass_runs_the_sweep(self, mocker, reconcile_conf):
+    def test_one_listing_serves_both_checks(self, mocker, reconcile_conf):
         reconcile_conf.config(group="netdev_router_reconcile", enabled=True)
-        obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
 
         obj.reconcile_netdev_routers()
 
         obj._ironic_ref.panos_reconcile_nodes.assert_called_once_with()
+        obj._wiring.wiring_drift.assert_called_once_with("r1", False)
 
     def test_lost_lock_before_release_clears_confirmation(self, mocker, reconcile_conf):
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
-        obj._reconcile_once()
+        _reconcile(obj)
         obj._idl.has_lock = False
 
-        obj._reconcile_once()
+        _reconcile(obj)
 
         obj._ironic_ref.release_orphan_node.assert_not_called()
         assert obj._orphans_seen == set()
+
+
+_DRIFT = WiringDrift("r1", "intf-1", "unwired")
+
+
+class TestWiringCheck:
+    def test_every_drift_problem_has_a_warning(self):
+        # A missing or broken message would silently fail every pass.
+        assert set(_DRIFT_WARNINGS) == set(typing.get_args(DriftProblem))
+        for message in _DRIFT_WARNINGS.values():
+            assert "p1" in message % {"router_id": "r1", "port_id": "p1", "unit": ""}
+
+    def test_drift_is_warned_only_on_the_second_pass(self, mocker, reconcile_conf):
+        # One sighting can be an attach or removal still in progress.
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._wiring.wiring_drift.return_value = [_DRIFT]
+        log = mocker.patch("neutron_understack.maintenance.LOG")
+
+        _check_wiring(obj)
+        log.warning.assert_not_called()
+
+        _check_wiring(obj)
+        log.warning.assert_called_once()
+        message, args = log.warning.call_args.args
+        # A standalone router has no units to name.
+        assert (message % args).startswith(
+            "Palo Alto router r1: router port intf-1 is missing"
+        )
+
+    def test_both_units_of_a_live_routers_pair_are_checked(
+        self, mocker, reconcile_conf
+    ):
+        primary = _node(mocker, "n1", "r1")
+        secondary = _node(mocker, "n2", None, extra={"understack_router_id": "r1"})
+        orphan = _node(mocker, "n3", "gone")
+        obj = _periodics(
+            mocker, nodes=[primary, secondary, orphan], live_router_ids=["r1"]
+        )
+
+        _check_wiring(obj)
+
+        obj._wiring.wiring_drift.assert_called_once_with("r1", True)
+
+    def test_a_primary_without_its_secondary_is_still_checked_as_ha(
+        self, mocker, reconcile_conf
+    ):
+        # The secondary is not listed (maintenance or lost label).
+        primary = Node(id="n1", instance_id="r1", extra={}, traits=["CUSTOM_PRIMARY"])
+        obj = _periodics(mocker, nodes=[primary], live_router_ids=["r1"])
+
+        _check_wiring(obj)
+
+        obj._wiring.wiring_drift.assert_called_once_with("r1", True)
+
+    def test_a_failed_check_keeps_the_routers_last_sightings(
+        self, mocker, reconcile_conf
+    ):
+        # A check that fails every other pass must still be able to warn.
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._drift_seen = {_DRIFT}
+        obj._wiring.wiring_drift.side_effect = PaloAltoWiringAmbiguous(
+            count=2, kind="trunk", name="t", ids="t1, t2"
+        )
+        log = mocker.patch("neutron_understack.maintenance.LOG")
+
+        _check_wiring(obj)
+
+        assert obj._drift_seen == {_DRIFT}
+        log.exception.assert_not_called()  # an expected state, not a crash
+        log.warning.assert_called_once()
+
+    def test_turned_off_checks_no_wiring(self, mocker, reconcile_conf):
+        reconcile_conf.config(group="netdev_router_reconcile", wiring_check=False)
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._drift_seen = {_DRIFT}
+
+        obj.reconcile_netdev_routers()
+
+        obj._wiring.wiring_drift.assert_not_called()
+        assert obj._drift_seen == set()
 
 
 class TestHaPairRelease:
@@ -356,8 +469,8 @@ class TestHaPairRelease:
         )
         obj = _periodics(mocker, nodes=[primary, secondary])
 
-        obj._reconcile_once()
-        obj._reconcile_once()
+        _reconcile(obj)
+        _reconcile(obj)
 
         released = [
             call.args[0] for call in obj._ironic_ref.release_orphan_node.call_args_list

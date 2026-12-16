@@ -1309,3 +1309,70 @@ class TestHaPairWiring:
         assert list(pair.neutron.trunks) == [
             "palo-alto-router-trunk-r1-inside-secondary"
         ]
+
+
+class TestWiringDrift:
+    @pytest.fixture(autouse=True)
+    def _wired(self, mocker, wiring, pair):
+        """r1's gateway and interface, wired on both units."""
+        for port, label in ((_HA_GATEWAY, "gateway"), (_HA_INTERFACE, "interface")):
+            pair.neutron.ports[port["id"]] = dict(port)
+            wiring.attach_port("r1", dict(port), label)
+        self.router_ports = mocker.patch.object(
+            palo_alto_wiring.l3_obj.RouterPort,
+            "get_objects",
+            return_value=[
+                SimpleNamespace(port_id="gw-1"),
+                SimpleNamespace(port_id="intf-1"),
+            ],
+        )
+
+    def test_matching_wiring_has_no_drift(self, wiring):
+        assert wiring.wiring_drift("r1", ha=True) == []
+
+    def test_a_router_port_off_its_trunk_is_unwired(self, wiring, pair):
+        # #2328: the removal unwired it, then Neutron failed to delete the port.
+        pair.neutron.trunks["palo-alto-router-trunk-r1-inside"]["sub_ports"] = []
+
+        assert wiring.wiring_drift("r1", ha=True) == [
+            palo_alto_wiring.WiringDrift("r1", "intf-1", "unwired", "primary")
+        ]
+
+    def test_a_subport_with_no_router_port_is_stale(self, wiring, pair):
+        # #2329: the attach wired it, then Neutron failed to commit the port.
+        self.router_ports.return_value = [SimpleNamespace(port_id="gw-1")]
+
+        def state():
+            neutron = pair.neutron
+            subports = {t: trunk["sub_ports"] for t, trunk in neutron.trunks.items()}
+            return copy.deepcopy((sorted(neutron.ports), subports, pair.vifs))
+
+        before = state()
+
+        drift = wiring.wiring_drift("r1", ha=True)
+
+        assert state() == before
+        assert sorted(drift) == [
+            palo_alto_wiring.WiringDrift("r1", "intf-1", "stale", "primary"),
+            palo_alto_wiring.WiringDrift(
+                "r1", "palo-alto-router-mirror-r1-intf-1", "stale", "secondary"
+            ),
+        ]
+
+    def test_a_port_linked_but_owned_elsewhere_is_a_mismatch(self, wiring, pair):
+        # A by-port attach failed late: device_id reverted, router link kept.
+        pair.neutron.ports["intf-1"]["device_id"] = ""
+        assert wiring.wiring_drift("r1", ha=True) == [
+            palo_alto_wiring.WiringDrift("r1", "intf-1", "mismatch")
+        ]
+
+    def test_a_missing_mirror_is_reported_as_such(self, wiring, pair):
+        # Not "unwired": the operator must look for the mirror port.
+        pair.neutron.trunks["palo-alto-router-trunk-r1-inside-secondary"][
+            "sub_ports"
+        ] = []
+        del pair.neutron.ports["palo-alto-router-mirror-r1-intf-1"]
+
+        assert wiring.wiring_drift("r1", ha=True) == [
+            palo_alto_wiring.WiringDrift("r1", "intf-1", "no_mirror", "secondary")
+        ]
