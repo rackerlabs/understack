@@ -98,6 +98,7 @@ def _periodics(mocker, nodes=(), live_router_ids=()):
     obj = NetdevRouterMaintenancePeriodics.__new__(NetdevRouterMaintenancePeriodics)
     obj._orphans_seen = set()
     obj._drift_seen = set()
+    obj._check_failing = set()
     obj._wiring = mocker.Mock()
     obj._wiring.wiring_drift.return_value = []
     obj._idl = mocker.Mock(has_lock=True)
@@ -253,6 +254,16 @@ class TestOrphanConfirmation:
 
         assert sorted(_released_router_ids(obj)) == ["also-gone", "gone"]
 
+    def test_a_node_in_maintenance_is_never_released(self, mocker, reconcile_conf):
+        # Listed for the wiring check, so the reconciler must skip it itself.
+        node = Node(id="n1", instance_id="r-gone", extra={}, is_maintenance=True)
+        obj = _periodics(mocker, nodes=[node])
+
+        _reconcile(obj)
+        _reconcile(obj)
+
+        obj._ironic_ref.release_orphan_node.assert_not_called()
+
 
 class TestReleaseFailureHandling:
     def test_router_reappearing_before_release_disarms_candidate(
@@ -360,6 +371,36 @@ class TestConfigGates:
         obj._ironic_ref.panos_reconcile_nodes.assert_called_once_with()
         obj._wiring.wiring_drift.assert_called_once_with("r1", False)
 
+    def test_a_failed_release_still_checks_wiring(self, mocker, reconcile_conf):
+        # Otherwise a release that always fails would hide all drift.
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        mocker.patch.object(obj, "_reconcile_once", side_effect=RuntimeError("db"))
+
+        obj.reconcile_netdev_routers()
+
+        obj._wiring.wiring_drift.assert_called_once_with("r1", False)
+
+    def test_losing_the_lock_mid_pass_skips_the_wiring_check(
+        self, mocker, reconcile_conf
+    ):
+        # Another server holds it now; both would log the same drift.
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._drift_seen = {_DRIFT}
+
+        def lose_lock(nodes):
+            obj._idl.has_lock = False
+
+        mocker.patch.object(obj, "_reconcile_once", side_effect=lose_lock)
+
+        obj.reconcile_netdev_routers()
+
+        obj._wiring.wiring_drift.assert_not_called()
+        assert obj._drift_seen == set()
+
     def test_lost_lock_before_release_clears_confirmation(self, mocker, reconcile_conf):
         obj = _periodics(mocker, nodes=[_node(mocker, "n1", "r1")])
         _reconcile(obj)
@@ -443,6 +484,21 @@ class TestWiringCheck:
         assert obj._drift_seen == {_DRIFT}
         log.exception.assert_not_called()  # an expected state, not a crash
         log.warning.assert_called_once()
+
+    def test_a_router_that_keeps_failing_logs_one_traceback(
+        self, mocker, reconcile_conf
+    ):
+        obj = _periodics(
+            mocker, nodes=[_node(mocker, "n1", "r1")], live_router_ids=["r1"]
+        )
+        obj._wiring.wiring_drift.side_effect = RuntimeError("db down")
+        log = mocker.patch("neutron_understack.maintenance.LOG")
+
+        _check_wiring(obj)
+        _check_wiring(obj)
+
+        log.exception.assert_called_once()
+        log.warning.assert_called_once()  # one line on the repeat
 
     def test_turned_off_checks_no_wiring(self, mocker, reconcile_conf):
         reconcile_conf.config(group="netdev_router_reconcile", wiring_check=False)

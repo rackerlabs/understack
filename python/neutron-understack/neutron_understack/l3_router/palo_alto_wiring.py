@@ -63,9 +63,10 @@ LABEL_SIDES: dict[PortLabel, Side] = {"gateway": "outside", "interface": "inside
 # the primary's on the same VLAN tags, so traffic reaches whichever is active.
 Member = Literal["primary", "secondary"]
 
-# unwired: missing from its trunk; stale: not a router port; mismatch: device_id
+# unwired: missing from its trunk; stale: not a router port; stale_mirror: the
+# secondary's trunk carries a mirror of no router port; mismatch: device_id
 # differs; no_mirror: the secondary has no mirror port for it
-DriftProblem = Literal["unwired", "stale", "mismatch", "no_mirror"]
+DriftProblem = Literal["unwired", "stale", "stale_mirror", "mismatch", "no_mirror"]
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,16 @@ class PaloAltoWiringAmbiguous(n_exc.Conflict):
         "expected one. Check which one the router's wiring uses before "
         "removing the others."
     )
+
+
+def _refuse_duplicates(kind: str, name: str, found: list[dict]) -> None:
+    if len(found) > 1:
+        raise PaloAltoWiringAmbiguous(
+            count=len(found),
+            kind=kind,
+            name=name,
+            ids=", ".join(obj["id"] for obj in found),
+        )
 
 
 def _stack_name(name: str, side: Side | None, member: Member) -> str:
@@ -316,14 +327,20 @@ class PaloAltoWiring:
             self._admin_context(),
             filters={"name": [name], "project_id": [self._project_id()], **filters},
         )
-        if len(found) > 1:
-            raise PaloAltoWiringAmbiguous(
-                count=len(found),
-                kind=kind,
-                name=name,
-                ids=", ".join(obj["id"] for obj in found),
-            )
+        _refuse_duplicates(kind, name, found)
         return found[0] if found else None
+
+    def _find_named(self, lister, kind: str, names: list[str]) -> dict[str, dict]:
+        """Like _find_one for many names, in one query."""
+        found: dict[str, list[dict]] = {}
+        for obj in lister(
+            self._admin_context(),
+            filters={"name": names, "project_id": [self._project_id()]},
+        ):
+            found.setdefault(obj["name"], []).append(obj)
+        for name, objs in found.items():
+            _refuse_duplicates(kind, name, objs)
+        return {name: objs[0] for name, objs in found.items()}
 
     def _tag_plugin(self):
         return directory.get_plugin(tagging.TAG_PLUGIN_TYPE)
@@ -1042,6 +1059,7 @@ class PaloAltoWiring:
         # Owner unclear: reported, not judged.
         drift = [WiringDrift(router_id, port_id, "mismatch") for port_id in disputed]
         members: tuple[Member, ...] = ("primary", "secondary") if ha else ("primary",)
+        unit_subports = self._subport_ids(router_id, members)
         for member in members:
             unit = member if ha else None
             if member == "primary":
@@ -1052,14 +1070,15 @@ class PaloAltoWiring:
                     WiringDrift(router_id, port_id, "no_mirror", unit)
                     for port_id in owned - carriers.keys()
                 ]
-            subports = self._subport_ids(router_id, member)
+            subports = unit_subports[member]
+            stale = "stale" if member == "primary" else "stale_mirror"
             drift += [
                 WiringDrift(router_id, port_id, "unwired", unit)
                 for port_id in owned & carriers.keys()
                 if carriers[port_id] not in subports
             ]
             drift += [
-                WiringDrift(router_id, port_id, "stale", unit)
+                WiringDrift(router_id, port_id, stale, unit)
                 for port_id in subports - set(carriers.values())
             ]
         return drift
@@ -1079,23 +1098,31 @@ class PaloAltoWiring:
         owned = {port["id"] for port in ports if port["device_id"] == router_id}
         return owned, {port["id"] for port in ports} - owned
 
-    def _subport_ids(self, router_id: str, member: Member) -> set[str]:
-        """Return the ports on one unit's trunks."""
+    def _subport_ids(
+        self, router_id: str, members: tuple[Member, ...]
+    ) -> dict[Member, set[str]]:
+        """Return the ports on each unit's trunks, in one query."""
         sides: tuple[Side | None, ...] = (None, "outside", "inside")
-        return {
-            subport["port_id"]
+        names = {
+            _trunk_name(router_id, side, member): member
+            for member in members
             for side in sides
-            if (trunk := self._trunk_for_router(router_id, side, member))
-            for subport in trunk.get("sub_ports", [])
         }
+        trunks = self._find_named(self._trunk_plugin().get_trunks, "trunk", [*names])
+        subports: dict[Member, set[str]] = {member: set() for member in members}
+        for name, trunk in trunks.items():
+            subports[names[name]] |= {
+                sp["port_id"] for sp in trunk.get("sub_ports", [])
+            }
+        return subports
 
     def _mirror_ids(self, router_id: str, port_ids: set[str]) -> dict[str, str]:
-        """Map each router port to its HA mirror."""
-        return {
-            port_id: mirror_id
-            for port_id in port_ids
-            if (mirror_id := self._mirror_port_id(router_id, port_id))
-        }
+        """Map each router port to its HA mirror, in one query."""
+        names = {_mirror_port_name(router_id, port_id): port_id for port_id in port_ids}
+        mirrors = self._find_named(
+            self._core_plugin().get_ports, "mirror port", [*names]
+        )
+        return {names[name]: mirror["id"] for name, mirror in mirrors.items()}
 
     def snapshot_attachment(
         self, router_id: str, port_id: str, label: PortLabel

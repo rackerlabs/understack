@@ -36,6 +36,11 @@ _DRIFT_WARNINGS = {
         "Palo Alto router %(router_id)s%(unit)s: trunk carries port %(port_id)s, "
         "not a router port; remove that subport by hand"
     ),
+    "stale_mirror": (
+        "Palo Alto router %(router_id)s, secondary unit: trunk carries mirror port "
+        "%(port_id)s, which mirrors no port of this router; remove that subport, "
+        "then delete the mirror port"
+    ),
     "mismatch": (
         "Palo Alto router %(router_id)s: Neutron port %(port_id)s is linked to it "
         "but its device_id differs; check the port by hand"
@@ -67,6 +72,8 @@ class NetdevRouterMaintenancePeriodics:
         # _reconcile_once for why both halves of the key matter.
         self._orphans_seen: set[tuple[str, str]] = set()
         self._drift_seen: set[WiringDrift] = set()
+        # Routers whose check failed last pass: their traceback is already logged.
+        self._check_failing: set[str] = set()
         self._wiring = PaloAltoWiring(self._ironic)
         # Take the maintenance lock so exactly one neutron-server runs these
         # periodics.
@@ -101,14 +108,19 @@ class NetdevRouterMaintenancePeriodics:
         try:
             # One listing serves both the release and the wiring check.
             nodes = self._ironic().panos_reconcile_nodes()
-            self._reconcile_once(nodes)
         except Exception:
-            # A failed scan cannot confirm consecutive orphan observations.
             self._orphans_seen.clear()
             self._drift_seen.clear()
             LOG.exception("netdev-router reconcile pass failed")
             return
-        if not conf.wiring_check:
+        try:
+            self._reconcile_once(nodes)
+        except Exception:
+            # A failed scan cannot confirm consecutive orphan observations.
+            self._orphans_seen.clear()
+            LOG.exception("netdev-router reconcile pass failed")
+        # The lock can move during the release; then another server checks.
+        if not (self.has_lock and conf.wiring_check):
             self._drift_seen.clear()
             return
         try:
@@ -134,6 +146,8 @@ class NetdevRouterMaintenancePeriodics:
         orphans_now = set()
         secondaries = set()
         for node in nodes:
+            if node.is_maintenance:
+                continue
             router_id = IronicClient.router_id_for_release(node)
             if not router_id:
                 # A pending release marker survives Ironic clearing instance_uuid.
@@ -190,22 +204,31 @@ class NetdevRouterMaintenancePeriodics:
     def _check_wiring_once(self, nodes):
         """Warn on drift seen twice in a row; once may be a request in progress."""
         context = n_context.get_admin_context()
-        drift_now, kept = set(), set()
+        drift_now, kept, failing = set(), set(), set()
         for router_id, ha in self._claimed_routers(nodes).items():
             if not l3_obj.Router.objects_exist(context, id=router_id):
                 continue  # orphan: the reconciler's job
             try:
                 drift_now.update(self._wiring.wiring_drift(router_id, ha))
                 continue
-            except PaloAltoWiringAmbiguous as exc:
-                LOG.warning(
-                    "Could not check Palo Alto router %s wiring: %s", router_id, exc
-                )
-            except Exception:
-                LOG.exception("Could not check Palo Alto router %s wiring", router_id)
+            except Exception as exc:
+                # Ambiguity is expected, and a repeat failure's traceback is
+                # already logged: one line each.
+                if isinstance(exc, PaloAltoWiringAmbiguous) or (
+                    router_id in self._check_failing
+                ):
+                    LOG.warning(
+                        "Could not check Palo Alto router %s wiring: %s", router_id, exc
+                    )
+                else:
+                    LOG.exception(
+                        "Could not check Palo Alto router %s wiring", router_id
+                    )
+            failing.add(router_id)
             # Keep its last sightings, so a check that fails every other pass
             # can still warn.
             kept |= {d for d in self._drift_seen if d.router_id == router_id}
+        self._check_failing = failing
         for drift in sorted(drift_now & self._drift_seen):
             LOG.warning(
                 _DRIFT_WARNINGS[drift.problem],
@@ -222,9 +245,15 @@ class NetdevRouterMaintenancePeriodics:
         routers: dict[str, bool] = {}
         for node in nodes:
             router_id = IronicClient.router_id_for_release(node)
-            if router_id:
-                ha = IronicClient.holds_router_label(node) or is_ha_primary(node)
-                routers[router_id] = routers.get(router_id, False) or ha
+            if not router_id:
+                LOG.warning(
+                    "Palo Alto node %s has conflicting router ownership; the "
+                    "wiring check skips it",
+                    node.id,
+                )
+                continue
+            ha = IronicClient.holds_router_label(node) or is_ha_primary(node)
+            routers[router_id] = routers.get(router_id, False) or ha
         return routers
 
     def _release_orphan(self, node_id: str, router_id: str) -> None:

@@ -243,13 +243,14 @@ class IronicClient:
         """Find bound nodes, and releases whose association was cleared.
 
         Scoped by driver, so another ``netdev`` consumer's node is never a
-        candidate. A node whose stamp never landed is not discoverable here.
+        candidate. Maintenance included: the wiring check still needs those
+        routers, so the reconciler skips them itself. A node whose stamp never
+        landed is not discoverable here.
         """
         return [
             node
             for node in self.irclient.nodes(
                 driver=_PANOS_DRIVER,
-                is_maintenance=False,
                 include_children=True,
                 details=True,
             )
