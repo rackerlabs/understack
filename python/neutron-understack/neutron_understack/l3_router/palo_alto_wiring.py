@@ -63,8 +63,9 @@ LABEL_SIDES: dict[PortLabel, Side] = {"gateway": "outside", "interface": "inside
 # the primary's on the same VLAN tags, so traffic reaches whichever is active.
 Member = Literal["primary", "secondary"]
 
-# unwired: missing from its trunk; stale: not a router port; mismatch: device_id differs
-DriftProblem = Literal["unwired", "stale", "mismatch"]
+# unwired: missing from its trunk; stale: not a router port; mismatch: device_id
+# differs; no_mirror: the secondary has no mirror port for it
+DriftProblem = Literal["unwired", "stale", "mismatch", "no_mirror"]
 
 
 @dataclass(frozen=True)
@@ -96,9 +97,10 @@ class WiringDrift:
     """One port on which a unit's trunks and the router's ports disagree."""
 
     router_id: str
-    member: Member
     port_id: str
     problem: DriftProblem
+    # None when no unit applies: a standalone router, or a mismatch.
+    member: Member | None = None
 
 
 @dataclass(frozen=True)
@@ -1038,22 +1040,26 @@ class PaloAltoWiring:
         owned, disputed = self._router_ports(router_id)
         ports = owned | disputed
         # Owner unclear: reported, not judged.
-        drift = [WiringDrift(router_id, "primary", p, "mismatch") for p in disputed]
+        drift = [WiringDrift(router_id, port_id, "mismatch") for port_id in disputed]
         members: tuple[Member, ...] = ("primary", "secondary") if ha else ("primary",)
         for member in members:
-            carriers = (
-                {port_id: port_id for port_id in ports}
-                if member == "primary"
-                else self._mirror_ids(router_id, ports)
-            )
+            unit = member if ha else None
+            if member == "primary":
+                carriers = {port_id: port_id for port_id in ports}
+            else:
+                carriers = self._mirror_ids(router_id, ports)
+                drift += [
+                    WiringDrift(router_id, port_id, "no_mirror", unit)
+                    for port_id in owned - carriers.keys()
+                ]
             subports = self._subport_ids(router_id, member)
             drift += [
-                WiringDrift(router_id, member, port_id, "unwired")
-                for port_id in owned
-                if carriers.get(port_id) not in subports
+                WiringDrift(router_id, port_id, "unwired", unit)
+                for port_id in owned & carriers.keys()
+                if carriers[port_id] not in subports
             ]
             drift += [
-                WiringDrift(router_id, member, port_id, "stale")
+                WiringDrift(router_id, port_id, "stale", unit)
                 for port_id in subports - set(carriers.values())
             ]
         return drift
