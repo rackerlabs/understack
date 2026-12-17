@@ -1,10 +1,14 @@
 ---
-# Refresh the Dex issuing CA and run bmc-sso-dex on eligible idle iDRACs.
-# When the ConfigMap changes, the runbook waits for the next run so the new
-# CA can reach the conductors. No provider slot is cleared.
-# The Ironic driver records the certificate each node registered
-# and this job only reads that record. Available, busy and maintenance
-# nodes are deferred; nodes in failure states are not retried automatically.
+# Refresh the Dex root CA and run bmc-sso-dex on eligible idle iDRACs.
+# After the ConfigMap changes, the job waits for the new CA to reach the
+# conductors before running the runbook. No provider slot is cleared.
+# The Ironic driver records the certificate each node registered, or its last
+# failure, and this job only reads those records. Failing nodes back off.
+# Available, busy and maintenance nodes are deferred; nodes in failure states
+# are not retried until they are idle again.
+# One attempt per run: restartPolicy Never and backoffLimit 0, so a failing
+# node is not retried within the hour. The job's image only needs Python,
+# kubectl and OpenStackSDK; the conductors carry the driver.
 #
 # The dex host is derived from oidc_discovery_url in the
 # ironic-bmc-sso-oidc-ini secret (optional).  On sites without BMC SSO
@@ -21,15 +25,18 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
+      backoffLimit: 0
+      # Five nodes at the wait limit plus the CA propagation wait.
+      activeDeadlineSeconds: 10800
       template:
         spec:
           serviceAccountName: ironic-oidc-cert-refresh
-          restartPolicy: OnFailure
+          restartPolicy: Never
           containers:
             - name: cert-refresh
               # Includes Python, kubectl, and OpenStackSDK.
               image: ghcr.io/rackerlabs/understack/ironic:2026.2
-              imagePullPolicy: IfNotPresent
+              imagePullPolicy: Always
               command: [python3, /scripts/refresh-oidc-cert.py, --runbook]
               envFrom:
                 - secretRef:
