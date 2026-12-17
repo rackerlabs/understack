@@ -31,7 +31,7 @@ images:
     ironic_pxe: "ghcr.io/rackerlabs/understack/ironic:2026.2"
     ironic_pxe_init: "ghcr.io/rackerlabs/understack/ironic:2026.2"
     ironic_db_sync: "ghcr.io/rackerlabs/understack/ironic:2026.2"
-    ironic_pxe_http: "docker.io/nginx:1.29.8"
+    ironic_pxe_http: "docker.io/nginx:1.31.11"
     # these want curl which apparently is in the openstack-client image
     ironic_manage_cleaning_network: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
     ironic_retrive_swift_config: "ghcr.io/rackerlabs/understack/openstack-client:2026.2"
