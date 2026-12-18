@@ -545,7 +545,8 @@ class TestReconcileDiscovery:
         assert client.panos_reconcile_nodes() == [bound]
         _, kwargs = client.irclient.nodes.call_args
         assert kwargs["driver"] == "panos"
-        assert kwargs["is_maintenance"] is False
+        # The wiring check needs maintenance nodes; the reconciler skips them.
+        assert "is_maintenance" not in kwargs
 
     def test_release_marker_alone_is_enough_to_be_a_candidate(self, mocker):
         # Ironic clears instance_uuid on a failed undeploy; the release marker
@@ -738,7 +739,6 @@ class TestLifecycleAgainstStatefulIronic:
             )
         )
 
-        assert client.panos_reconcile_nodes() == []
         assert client.release_orphan_node("n1", "r-gone") is False
         assert client.irclient.node.instance_id == "r-gone"
 

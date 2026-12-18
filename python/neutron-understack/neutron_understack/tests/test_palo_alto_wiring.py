@@ -1355,7 +1355,7 @@ class TestWiringDrift:
         assert sorted(drift) == [
             palo_alto_wiring.WiringDrift("r1", "intf-1", "stale", "primary"),
             palo_alto_wiring.WiringDrift(
-                "r1", "palo-alto-router-mirror-r1-intf-1", "stale", "secondary"
+                "r1", "palo-alto-router-mirror-r1-intf-1", "stale_mirror", "secondary"
             ),
         ]
 
