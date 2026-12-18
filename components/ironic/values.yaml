@@ -341,6 +341,16 @@ pod:
       - secret:
           name: ironic-snmpv3-master
           optional: true
+      # bmc-tenant-user-master holds `key` (the master key, mounted below at
+      # /etc/ironic/tenant-master/key) and `tenant-user.conf`, which sets
+      # [drac]tenant_master_key_file to that path. Only tenant-user.conf is
+      # projected here. See docs/deploy-guide/components/ironic.md.
+      - secret:
+          name: bmc-tenant-user-master
+          optional: true
+          items:
+            - key: tenant-user.conf
+              path: tenant-user.conf
     ironic_novncproxy:
       - secret:
           name: ironic-ks-etc
@@ -369,6 +379,10 @@ pod:
           - name: ironic-oidc-https-cert
             mountPath: /etc/ironic/oidc-https-cert
             readOnly: true
+          # iDRAC tenant user master key; empty on sites without one.
+          - name: bmc-tenant-user-master
+            mountPath: /etc/ironic/tenant-master
+            readOnly: true
         volumes:
           - name: dnsmasq-ironic
             persistentVolumeClaim:
@@ -392,6 +406,10 @@ pod:
           - name: ironic-oidc-https-cert
             configMap:
               name: ironic-oidc-https-cert
+              optional: true
+          - name: bmc-tenant-user-master
+            secret:
+              secretName: bmc-tenant-user-master
               optional: true
           # Shared refresh script used by bmc-sso-cert-init.
           - name: ironic-oidc-cert-fetch
