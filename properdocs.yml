@@ -278,6 +278,7 @@ nav:
       - deploy-guide/components/etcdbackup.md
       - deploy-guide/components/external-dns.md
       - deploy-guide/components/external-secrets.md
+      - deploy-guide/components/extra-manifests.md
       - deploy-guide/components/glance.md
       - deploy-guide/components/global-workflows.md
       - deploy-guide/components/horizon.md

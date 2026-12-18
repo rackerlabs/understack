@@ -84,6 +84,7 @@ enablement defaults, validation, and troubleshooting notes.
 | [etcdbackup](./etcdbackup.md) | global, site |
 | [external-dns](./external-dns.md) | global, site |
 | [external-secrets](./external-secrets.md) | global, site |
+| [extra-manifests](./extra-manifests.md) | site |
 | [global-workflows](./global-workflows.md) | global |
 | [mariadb-operator](./mariadb-operator.md) | site |
 | [monitoring](./monitoring.md) | global, site |

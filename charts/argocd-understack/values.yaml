@@ -283,6 +283,15 @@ site:
     # -- Enable/disable deploying Envoy Gateway
     # @default -- false
     enabled: false
+  # -- Extra manifests. Deploys the site's `<cluster>/extra-manifests` Kustomize
+  #    directory from the deployment repository. Use it for resources that
+  #    belong to one site or a group of sites and have no component of their own,
+  #    for example a ClusterRoleBinding. A site opts in by setting this to true
+  #    in its deploy.yaml.
+  extra_manifests:
+    # -- Enable/disable deploying the extra manifests
+    # @default -- false
+    enabled: false
 
   # etcd backup
   etcdbackup:
