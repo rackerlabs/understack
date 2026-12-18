@@ -21,9 +21,17 @@ spec:
         default: /runner/inventory/hosts.yaml
       - name: project_path
         default: /runner/project
+      - name: extra_inventory
+        default: "all: {}"
+      artifacts:
+        - name: extra_inventory
+          path: /tmp/inventory/extra_inventory.yaml
+          optional: true
+          raw:
+            data: "{{inputs.parameters.extra_inventory}}"
     container:
       # renovate: datasource=docker depName=ghcr.io/rss-engineering/undercloud-nautobot/ansible
-      image: ghcr.io/rss-engineering/undercloud-nautobot/ansible:0.1.1
+      image: ghcr.io/rss-engineering/undercloud-nautobot/ansible:0.1.89
       command: [ansible-runner]
       args:
       - run
@@ -32,7 +40,7 @@ spec:
       - "{{ inputs.parameters.project_path }}"
       - --playbook
       - "{{ inputs.parameters.playbook }}"
-      - --cmdline=-i {{ inputs.parameters.inventory_file }} --extra-vars '{{ inputs.parameters.extra_vars }} env=$(UNDERSTACK_PARTITION) site=$(UNDERSTACK_SITE) partition=$(UNDERSTACK_PARTITION)' -vvv
+      - --cmdline=-i /tmp/inventory/extra_inventory.yaml -i {{ inputs.parameters.inventory_file }} --extra-vars '{{ inputs.parameters.extra_vars }} env=$(UNDERSTACK_PARTITION) site=$(UNDERSTACK_SITE) partition=$(UNDERSTACK_PARTITION)' -vvv
       env:
       - name: NAUTOBOT_TOKEN
         valueFrom:
