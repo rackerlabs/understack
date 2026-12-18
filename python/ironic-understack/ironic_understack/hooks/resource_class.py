@@ -1,7 +1,6 @@
 # from ironic.drivers.modules.inspector.hooks import base
 from pathlib import Path
 
-from ironic.common import exception
 from ironic.drivers.modules.inspector.hooks import base
 from oslo_log import log as logging
 
@@ -16,8 +15,8 @@ DEVICE_TYPES = DeviceType.from_directory(Path(CONF.ironic_understack.device_type
 LOG.info("Loaded %d device types.", len(DEVICE_TYPES))
 
 
-class NoMatchError(Exception):
-    pass
+class _InventoryError(Exception):
+    """Inventory is missing information needed to pick a resource class."""
 
 
 class ResourceClassHook(base.InspectionHook):
@@ -25,64 +24,160 @@ class ResourceClassHook(base.InspectionHook):
 
     def __call__(self, task, inventory, plugin_data):
         """Update node resource_class with matched resource class."""
-        # clear the existing resource_class
-        task.node.resource_class = None
-
         try:
-            memory_mb = inventory["memory"]["physical_mb"]
-            disk_size_gb = int(int(inventory["disks"][0]["size"]) / 10**9)
-            cpu_model_name = inventory["cpu"]["model_name"]
-
-            # Extract additional fields for new Machine API
-            cpu_cores = inventory.get("cpu", {}).get("count", 0)
-            manufacturer = inventory.get("system_vendor", {}).get("manufacturer", "")
-            model_name = inventory.get("system_vendor", {}).get("product_name", "")
-
-            # trim 'Inc.'
-            manufacturer = manufacturer.replace("Inc.", "").strip()
-            # HP -> HPE
-            if manufacturer == "HP":
-                manufacturer = "HPE"
-            # trim model info of SKUs by taking everything before the (
-            model_name = model_name.split("(")[0].strip()
-
-            machine = Machine(
-                memory_mb=memory_mb,
-                cpu=cpu_model_name,
-                cpu_cores=cpu_cores,
-                disk_gb=disk_size_gb,
-                manufacturer=manufacturer,
-                model=model_name,
-            )
-
-            resource_class_name = self.classify(machine)
-
-            LOG.info(
-                "Discovered resources_class: %s for node %s",
-                resource_class_name,
+            machine = parse_inventory(inventory)
+        except _InventoryError as e:
+            LOG.error(
+                "Cannot determine resource class for node %s: %s",
                 task.node.uuid,
+                e,
             )
-            task.node.resource_class = resource_class_name
-        except (KeyError, ValueError, TypeError):
-            msg = (
-                f"Inventory has missing hardware information for node {task.node.uuid}."
-            )
-            LOG.error(msg)
-            raise exception.InvalidNodeInventory(
-                node=task.node.uuid, reason=msg
-            ) from None
-        except NoMatchError:
-            msg = f"No matching resource class found for {task.node.uuid}"
-            LOG.error(msg)
+            task.node.resource_class = None
+            task.node.save()
+            return
 
-        # always save so that we clear it if we failed to find a match
-        task.node.save()
-
-    def classify(self, machine):
         matcher = Matcher(device_types=DEVICE_TYPES)
         match_result = matcher.match(machine)
         if not match_result:
-            raise NoMatchError(f"No resource class found for {machine}")
+            LOG.error(
+                "No matching resource class found for node %s, %s",
+                task.node.uuid,
+                machine,
+            )
+            task.node.resource_class = None
         else:
             _device_type, resource_class = match_result
-            return resource_class.name
+            resource_class_name = resource_class.name
+            LOG.info(
+                "Discovered resource_class: %s for node %s %s",
+                resource_class_name,
+                task.node.uuid,
+                machine,
+            )
+            task.node.resource_class = resource_class_name
+        task.node.save()
+
+
+def parse_inventory(inventory: dict) -> Machine:
+    if not isinstance(inventory, dict):
+        raise _InventoryError(
+            f"inventory must be a dict, got {type(inventory).__name__}"
+        )
+    return Machine(
+        memory_mb=parse_memory(inventory),
+        cpu=parse_cpu_model(inventory),
+        cpu_cores=parse_cpu_cores(inventory),
+        disk_gb=parse_disk_gb(inventory),
+        manufacturer=parse_manufacturer(inventory),
+        model=parse_model(inventory),
+    )
+
+
+def _section(inventory: dict, key: str) -> dict:
+    """Return inventory[key] as a dict, treating missing/None as empty."""
+    value = inventory.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _InventoryError(
+            f"inventory '{key}' must be a dict, got {type(value).__name__}"
+        )
+    return value
+
+
+def _to_int(value, description: str) -> int:
+    """Convert value to int, rejecting bools, fractions and junk."""
+    if isinstance(value, bool):
+        raise _InventoryError(f"inventory {description} is not a number: {value!r}")
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise _InventoryError(
+                f"inventory {description} is not a whole number: {value!r}"
+            )
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise _InventoryError(
+            f"inventory {description} is not a number: {value!r}"
+        ) from None
+
+
+def _to_str(value, description: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise _InventoryError(
+            f"inventory {description} must be a string, got {type(value).__name__}"
+        )
+    return value
+
+
+def parse_memory(inventory: dict) -> int:
+    memory = _section(inventory, "memory").get("physical_mb")
+    if memory is None:
+        raise _InventoryError("inventory is missing memory information")
+    memory_mb = _to_int(memory, "memory physical_mb")
+    if memory_mb <= 0:
+        raise _InventoryError(f"inventory memory physical_mb is invalid: {memory!r}")
+    return memory_mb
+
+
+def parse_cpu_model(inventory: dict) -> str:
+    model = _to_str(_section(inventory, "cpu").get("model_name"), "CPU model_name")
+    if not model.strip():
+        raise _InventoryError("inventory is missing CPU information")
+    return model
+
+
+def parse_cpu_cores(inventory: dict) -> int:
+    count = _section(inventory, "cpu").get("count")
+    if count is None:
+        return 0
+    cores = _to_int(count, "CPU count")
+    if cores < 0:
+        raise _InventoryError(f"inventory CPU count is negative: {count!r}")
+    return cores
+
+
+def parse_disk_gb(inventory: dict) -> int:
+    disks = inventory.get("disks")
+    if not disks:
+        raise _InventoryError("inventory is missing disk information")
+    if not isinstance(disks, list):
+        raise _InventoryError(
+            f"inventory 'disks' must be a list, got {type(disks).__name__}"
+        )
+    disk = disks[0]
+    if not isinstance(disk, dict):
+        raise _InventoryError(
+            f"inventory disk entry must be a dict, got {type(disk).__name__}"
+        )
+    size_bytes = disk.get("size")
+    if size_bytes is None:
+        raise _InventoryError("inventory is missing disk size information")
+    size = _to_int(size_bytes, "disk size")
+    if size <= 0:
+        raise _InventoryError(f"inventory disk size is invalid: {size_bytes!r}")
+    return size // 10**9
+
+
+def parse_manufacturer(inventory: dict) -> str:
+    manufacturer = _to_str(
+        _section(inventory, "system_vendor").get("manufacturer"),
+        "system_vendor manufacturer",
+    )
+    manufacturer = manufacturer.replace("Inc.", "").strip()
+    if manufacturer == "HP":
+        manufacturer = "HPE"
+    return manufacturer
+
+
+def parse_model(inventory: dict) -> str:
+    model_name = _to_str(
+        _section(inventory, "system_vendor").get("product_name"),
+        "system_vendor product_name",
+    )
+    # trim model info of SKUs by taking everything before the (
+    model_name = model_name.split("(")[0].strip()
+    return model_name
