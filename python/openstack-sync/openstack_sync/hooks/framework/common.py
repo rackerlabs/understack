@@ -567,7 +567,8 @@ def patch_resource_status(
         namespace: CR metadata.namespace. Required to address the object; the
             patch is skipped when it is absent.
         generation: CR metadata.generation for observedGeneration (optional).
-        sync_status: One of ``"Synced"`` or ``"Failed"``.
+        sync_status: One of ``"Synced"``, ``"Progressing"`` or ``"Failed"``.
+            Only ``"Synced"`` reports ``Ready=True``.
         message: Human-readable detail for the status message.
         crd_api_version: CRD API version as ``<group>/<version>`` (e.g.
             ``neutron.understack.rackspace.net/v1alpha1``).
@@ -582,8 +583,9 @@ def patch_resource_status(
             observedGeneration. Opaque to this function: only the caller's CRD
             schema gives these fields meaning. ``None`` or empty writes
             nothing extra.
-        reason: Condition reason to report instead of "ReconcileError" on
-            failure. Ignored when ``sync_status`` is "Synced".
+        reason: Condition reason to report instead of "ReconcileError" when
+            ``sync_status`` is not "Synced" (the runner passes "Progressing"
+            for an in-progress reconcile). Ignored when it is "Synced".
     """
     if not status_enabled:
         return

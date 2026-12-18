@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=https://rackerlabs.github.io/understack/schema/openstack-sync/glance-image.schema.json
+#
+# GlanceImage example: every field, each one annotated.
+#
+# The URL and hash are placeholders. Replace them with a real, pinned image URL
+# and the sha512 of exactly that file, and choose a new id.
+
+apiVersion: glance.understack.rackspace.net/v1alpha1
+kind: GlanceImage
+metadata:
+  name: ubuntu-2404-20260101
+  # Must be the namespace the operator watches (POD_NAMESPACE, commonly
+  # openstack).
+  namespace: openstack
+spec:
+  # REQUIRED: Secret holding the clouds.yaml, and the cloud entry to use.
+  # Glance's default policy only lets an admin make an image public.
+  cloudCredentialsRef:
+    secretName: infrasetup-system
+    cloudName: understack
+
+  # REQUIRED: generate once (`uuidgen | tr A-Z a-z`); the same at every site.
+  id: 00000000-0000-4000-8000-000000000001
+
+  # REQUIRED: the name users see. Glance allows duplicates.
+  name: Ubuntu 24.04
+
+  # active | deprecated | hidden | retired (default active). See
+  # docs/operator-guide/openstack-glance.md for what each one does.
+  lifecycle: active
+
+  # REQUIRED: public | private | shared | community. Private until verified.
+  visibility: public
+
+  # When true, Glance refuses to delete the image. Default false.
+  protected: false
+
+  # Minimum disk (GB) and RAM (MB) needed to boot it. Default 0.
+  min_disk: 0
+  min_ram: 0
+
+  # Replaced as a whole set on every sync.
+  tags:
+    - ubuntu
+
+  # Custom properties. Core field names, os_glance_* and understack_* are
+  # rejected.
+  properties:
+    os_distro: ubuntu
+    os_version: "24.04"
+    img_config_drive: mandatory
+
+  # REQUIRED and immutable: new image data means a new CR with a new id.
+  content:
+    disk_format: qcow2       # REQUIRED
+    container_format: bare   # default bare
+    hash:
+      # `sha512sum` of the exact file at the URL. Quote it: unquoted, a digest
+      # of only digits (or digits around one 'e') parses as a number.
+      algorithm: sha512
+      value: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    source:
+      # Glance fetches the URL itself, from the Glance API pods.
+      type: web-download
+      web_download:
+        # Pinned and versioned: every site fetches it, possibly much later.
+        url: https://images.example.com/ubuntu/24.04/20260101/ubuntu-24.04-server-cloudimg-amd64.img

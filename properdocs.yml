@@ -187,6 +187,7 @@ nav:
       - operator-guide/baremetal-ironic-cleanup-runbook.md
       - operator-guide/openstack-ironic-console.md
       - operator-guide/openstack-placement.md
+      - operator-guide/openstack-glance.md
     - 'Networking':
       - operator-guide/networking.md
       - operator-guide/openstack-neutron.md

@@ -128,8 +128,14 @@ finalizer), `BEST_EFFORT_PRUNE` (prune runs, no finalizer), and
 `run_sync` groups CRs by the credentials in `spec.cloudCredentialsRef`, adds the
 framework finalizer to live CRs that need delete cleanup, opens one connection
 per credential group, waits for the OpenStack service, reconciles each CR,
-patches `Synced`/`Failed` onto the CR status, and then calls the plugin's prune
-step. If any reconcile fails, or any CR could not be read at all, it **skips the
+patches `Synced`/`Progressing`/`Failed` onto the CR status, and then calls the
+plugin's prune step. `Progressing` is for a resource OpenStack finishes
+asynchronously (an image import, say): the plugin sets
+`ReconcileResult.in_progress` to say what it is waiting on, the CR reports
+`Ready=False` with reason `Progressing`, and the next event or periodic resync
+reconciles it again. It is not a failure, so prune still runs. A CRD whose
+plugin uses it must list `Progressing` in its `status.syncStatus` enum, and its
+hook usually wants a shorter `SYNC_CRONTAB` so it is checked again soon. If any reconcile fails, or any CR could not be read at all, it **skips the
 prune entirely** - either way the desired state is unknown, so deleting anything
 would be unsafe.
 

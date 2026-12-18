@@ -33,6 +33,7 @@ plugins:
   neutronSubnetPools: false
   ironicRunbooks: false
   neutronSegmentRanges: false
+  glanceImages: false
 
 pluginData:
   openstackPlaceholder:
@@ -98,4 +99,19 @@ pluginData:
         READY_DELAY: 10
         # No effect: segment ranges are shared infrastructure and are never
         # deleted. Removing a NeutronSegmentRange CR leaves its range in place.
+        PRUNE: false
+
+  glanceImages:
+    hook:
+      path: /hooks/glance_images.py
+      crd: crds/glance.understack.rackspace.net_glanceimages.yaml
+      envPrefix: GLANCE_IMAGE
+      env:
+        # An importing image is only checked again on this schedule.
+        SYNC_CRONTAB: "*/5 * * * *"
+        # Glance readiness wait before an image reconcile fails.
+        # Total wait is READY_RETRIES * READY_DELAY seconds.
+        READY_RETRIES: 30
+        READY_DELAY: 10
+        # No effect: images are never deleted; use spec.lifecycle: retired.
         PRUNE: false

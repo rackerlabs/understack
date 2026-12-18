@@ -130,12 +130,14 @@ class StubPlugin(SyncPlugin):
         fail_for: tuple[str, ...] = (),
         fail_with_reason: dict[str, str] | None = None,
         notes_for: dict[str, list[str]] | None = None,
+        progress_for: dict[str, str] | None = None,
         prune_raises: bool = False,
     ) -> None:
         super().__init__(config)
         self.fail_for = set(fail_for)
         self.fail_with_reason = fail_with_reason or {}
         self.notes_for = notes_for or {}
+        self.progress_for = progress_for or {}
         self.prune_raises = prune_raises
         self.reconciled: list[str] = []
         self.pruned: list[tuple[list[str], bool]] = []
@@ -160,7 +162,10 @@ class StubPlugin(SyncPlugin):
                 f"reconcile failed for {name}",
                 reason=self.fail_with_reason[name],
             )
-        return ReconcileResult(notes=list(self.notes_for.get(name, [])))
+        return ReconcileResult(
+            notes=list(self.notes_for.get(name, [])),
+            in_progress=self.progress_for.get(name),
+        )
 
     def prune(
         self,
@@ -312,6 +317,7 @@ def test_framework_import_boundary_keeps_facade_at_edges():
         "status.py",
     }
     hook_entrypoints = {
+        "glance_images.py",
         "ironic_runbooks.py",
         "placeholder.py",
         "router_flavors.py",
@@ -1113,6 +1119,26 @@ def test_modified_event_skipped_when_status_already_current():
     assert inputs.resources_to_reconcile == []
 
 
+def test_modified_event_reconciles_a_progressing_cr_at_its_generation():
+    """A Progressing CR is still converging, so its status patch moves it on."""
+    config = make_hook_config()
+    current = {"syncStatus": "Progressing", "observedGeneration": 3}
+    obj = _cr("a", generation=3, status=current)
+    contexts = [
+        {
+            "binding": BINDING,
+            "type": "Event",
+            "watchEvent": "Modified",
+            "object": obj,
+            "snapshots": {BINDING: [{"object": obj}]},
+        }
+    ]
+
+    inputs = hook_inputs(contexts, config)
+
+    assert [r.spec["name"] for r in inputs.resources_to_reconcile] == ["a"]
+
+
 def test_modified_event_reconciles_when_generation_bumped():
     config = make_hook_config()
     stale = {"syncStatus": "Synced", "observedGeneration": 2}
@@ -1445,6 +1471,43 @@ def test_run_sync_reports_notes_without_failing():
     message = patch_status.call_args.kwargs["message"]
     assert message.startswith("Successfully reconciled widget")
     assert "thing drifted" in message
+
+
+def test_run_sync_reports_progressing_for_an_in_progress_reconcile():
+    plugin = StubPlugin(make_hook_config(), progress_for={"a": "import running"})
+
+    code, patch_status, _ = _drive(plugin, _inputs([_resource("a"), _resource("b")]))
+
+    assert code == 0
+    by_name = {call.kwargs["name"]: call.kwargs for call in patch_status.call_args_list}
+    assert by_name["a"]["sync_status"] == "Progressing"
+    assert by_name["a"]["reason"] == "Progressing"
+    assert by_name["a"]["message"] == "Reconciling widget: import running"
+    assert by_name["b"]["sync_status"] == "Synced"
+
+
+def test_run_sync_progressing_message_carries_notes():
+    plugin = StubPlugin(
+        make_hook_config(),
+        progress_for={"a": "import running"},
+        notes_for={"a": ["thing drifted"]},
+    )
+
+    _, patch_status, _ = _drive(plugin, _inputs([_resource("a")]))
+
+    assert patch_status.call_args.kwargs["message"] == (
+        "Reconciling widget: import running; needs manual action: thing drifted"
+    )
+
+
+def test_run_sync_progressing_is_not_a_failure_so_prune_runs():
+    """An in-progress CR is part of a known desired set, so prune is safe."""
+    plugin = StubPlugin(make_hook_config(prune=True), progress_for={"a": "waiting"})
+
+    code, _, _ = _drive(plugin, _inputs([_resource("a")]))
+
+    assert code == 0
+    assert plugin.pruned == [(["a"], False)]
 
 
 def test_run_sync_marks_failure_and_skips_prune():
